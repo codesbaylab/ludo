@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ml"><head><meta charset="utf-8">
+<title>Table Kings reels</title>
+<style>
+@font-face{font-family:ML;font-weight:800;src:url(fonts/noto-sans-malayalam-malayalam-800-normal.woff2)}
+@font-face{font-family:ML;font-weight:900;src:url(fonts/noto-sans-malayalam-malayalam-900-normal.woff2)}
+@font-face{font-family:IN;font-weight:700;src:url(fonts/inter-latin-700-normal.woff2)}
+@font-face{font-family:IN;font-weight:900;src:url(fonts/inter-latin-900-normal.woff2)}
+:root{--bg:#f6f3ee;--ink:#14141a;--or:#e8743b;--gr:#0f2b24;--gold:#e0b84a;--mut:#8a8a93}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1080px;height:1920px;overflow:hidden;background:var(--bg);font-family:IN,ML,sans-serif;color:var(--ink)}
+#stage{position:relative;width:1080px;height:1920px;overflow:hidden}
+.blob{position:absolute;border-radius:50%;filter:blur(110px)}
+#b1{width:640px;height:640px;background:#d9d0ff;right:-160px;top:-120px}
+#b2{width:640px;height:640px;background:#ffd9c2;left:-200px;bottom:-60px}
+#label{position:absolute;left:70px;top:215px;font:700 28px/1 ui-monospace,Menlo,monospace;color:var(--mut);letter-spacing:.5px}
+#head{position:absolute;left:70px;right:70px;top:268px;font:900 84px/1.28 ML,IN,sans-serif;letter-spacing:-.5px}
+#head .w{display:inline-block;margin-right:.28em}
+#head b{color:var(--or);font-weight:900}
+#pill{position:absolute;left:70px;top:600px;background:var(--ink);color:#fff;border-radius:40px;padding:14px 28px 14px 22px;font:700 28px IN;display:flex;gap:12px;align-items:center}
+#pill i{width:16px;height:16px;border-radius:50%;background:var(--or)}
+#win{position:absolute;left:80px;top:670px;width:920px;height:760px;border-radius:28px;background:#fff;box-shadow:0 30px 80px rgba(20,20,26,.18),0 2px 0 rgba(20,20,26,.05);overflow:hidden}
+#win .bar{height:58px;background:#efece7;display:flex;align-items:center;gap:12px;padding:0 24px;font:700 22px IN;color:var(--mut)}
+#win .bar s{width:16px;height:16px;border-radius:50%;display:block}
+#win .body{position:absolute;left:0;right:0;top:58px;bottom:0;background:var(--gr);overflow:hidden}
+#win.light .body{background:#fff}
+#mascot{position:absolute;right:50px;top:1440px;width:230px;height:230px}
+#handle{position:absolute;right:300px;top:1612px;font:700 26px IN;color:var(--mut)}
+#cursor{position:absolute;width:44px;height:44px;z-index:50;pointer-events:none;filter:drop-shadow(0 4px 6px rgba(0,0,0,.35))}
+.abs{position:absolute}
+.card{position:absolute;width:118px;height:168px;border-radius:14px;background:#fff;box-shadow:0 8px 20px rgba(0,0,0,.35);font:900 44px IN;padding:10px 12px;line-height:1}
+.card small{display:block;font-size:40px;margin-top:4px}
+.red{color:#d63a3a}.blk{color:#1a1a20}
+.tile{position:absolute;border-radius:22px;background:#17463a;border:2px solid #24604f;color:#fff;font:800 32px IN;display:flex;align-items:center;justify-content:center;gap:12px;transition:none}
+.mono{font-family:ui-monospace,Menlo,monospace}
+.pillb{position:absolute;border-radius:50px;font:800 34px IN;padding:20px 38px;white-space:nowrap}
+</style></head>
+<body><div id="stage">
+<div class="blob" id="b1"></div><div class="blob" id="b2"></div>
+<div id="label"></div><div id="head"></div><div id="pill" style="display:none"><i></i><span></span></div>
+<div id="win"><div class="bar"><s style="background:#ff5f57"></s><s style="background:#febc2e"></s><s style="background:#28c840"></s><span id="wtitle" style="margin-left:14px"></span></div><div class="body" id="wbody"></div></div>
+<svg id="mascot" viewBox="0 0 230 230"><g id="mbob">
+ <ellipse cx="115" cy="214" rx="64" ry="9" fill="#14141a" opacity=".12"/>
+ <path d="M52 214 Q52 150 115 150 Q178 150 178 214Z" fill="#0f2b24"/>
+ <path d="M96 150 L115 178 L134 150Z" fill="#e0b84a"/>
+ <g id="armR" style="transform-origin:170px 168px"><path d="M168 166 Q196 172 202 196" stroke="#0f2b24" stroke-width="22" stroke-linecap="round" fill="none"/><circle cx="203" cy="199" r="12" fill="#f2c29b"/></g>
+ <g id="armL" style="transform-origin:62px 168px"><path d="M62 166 Q34 172 28 196" stroke="#0f2b24" stroke-width="22" stroke-linecap="round" fill="none"/><circle cx="27" cy="199" r="12" fill="#f2c29b"/></g>
+ <circle cx="115" cy="100" r="54" fill="#f2c29b"/>
+ <path d="M58 98 Q58 36 115 36 Q172 36 172 98" stroke="#14141a" stroke-width="12" fill="none"/>
+ <rect x="44" y="84" width="24" height="42" rx="12" fill="#e8743b"/><rect x="162" y="84" width="24" height="42" rx="12" fill="#e8743b"/>
+ <path d="M70 52 L80 20 L98 42 L115 12 L132 42 L150 20 L160 52Z" fill="#e0b84a" stroke="#b8902a" stroke-width="3" stroke-linejoin="round"/>
+ <circle cx="115" cy="14" r="6" fill="#e8743b"/>
+ <g id="eyes"><ellipse cx="94" cy="100" rx="7" ry="9" fill="#14141a"/><ellipse cx="136" cy="100" rx="7" ry="9" fill="#14141a"/></g>
+ <path id="mouth" d="M98 124 Q115 140 132 124" stroke="#14141a" stroke-width="6" fill="none" stroke-linecap="round"/>
+</g></svg>
+<div id="handle"></div>
+<svg id="cursor" viewBox="0 0 24 24" style="display:none"><path d="M4 2 L4 19 L8.5 15 L11.5 22 L14.5 20.6 L11.6 14 L18 14Z" fill="#14141a" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>
+</div>
+<script src="scenes.js"></script>
+</body></html>
