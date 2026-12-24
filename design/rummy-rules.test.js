@@ -136,10 +136,19 @@ function joker() { return { id: 'j' + uid++, rank: 'JOKER', suit: null }; }
   // testing the scoring math in isolation)
   const hand = [
     c('4','♠'), c('5','♠'), c('6','♠'), // pure seq, 0 deadwood contribution
+    c('8','♥'), c('9','♥'), c('10','♥'), // second sequence, so melds count (standard rule)
     c('K','♦'), c('9','♣'), c('2','♥'), c('A','♠'), // deadwood: 10+9+2+1=22
   ];
   const g = RummyRules.computeBestGrouping(hand, '3'); // wildRank '3' overlaps none of these cards
-  ok('deadwood scoring sums correctly with one pure sequence', g.pureAchieved === true && g.deadwood === 22, g);
+  ok('deadwood scoring sums correctly with two sequences (one pure)', g.pureAchieved === true && g.qualified === true && g.deadwood === 22, g);
+}
+{
+  // A pure sequence but no second sequence: every card counts (standard rule), capped at 80
+  const hand = [
+    c('4','♠'), c('5','♠'), c('6','♠'), c('K','♦'), c('K','♣'), c('K','♥'), c('9','♣'),
+  ];
+  const g = RummyRules.computeBestGrouping(hand, '3');
+  ok('pure sequence without a second sequence counts every card', g.qualified === false && g.deadwood === 54, g);
 }
 {
   // No pure sequence possible anywhere -> max penalty (80)
@@ -147,7 +156,9 @@ function joker() { return { id: 'j' + uid++, rank: 'JOKER', suit: null }; }
     c('2','♠'), c('K','♦'), c('9','♣'), c('J','♥'), c('7','♠'), c('3','♦'),
   ];
   const g = RummyRules.computeBestGrouping(hand, 'Q'); // wildRank overlaps none of these cards
-  ok('hand with no possible pure sequence gets flat 80 penalty (not capped at hand total)', g.pureAchieved === false && g.deadwood === 80, g);
+  ok('hand with no pure sequence counts every card (2+10+9+10+7+3 = 41)', g.pureAchieved === false && g.deadwood === 41, g);
+  const big = [c('K','♠'), c('K','♦'), c('Q','♣'), c('J','♥'), c('10','♠'), c('9','♦'), c('8','♣'), c('7','♥'), c('6','♠'), c('5','♦')];
+  ok('all-cards count is still capped at 80', RummyRules.computeBestGrouping(big, 'A').deadwood === 80);
 }
 {
   // Wild/joker cards should never count as deadwood even when ungrouped —
@@ -156,10 +167,20 @@ function joker() { return { id: 'j' + uid++, rank: 'JOKER', suit: null }; }
   // since real hands are always dealt at 13/14 cards, not 2.
   const hand = [
     c('4','♠'), c('5','♠'), c('6','♠'), // pure seq, 0 deadwood
+    c('9','♥'), c('10','♥'), c('J','♥'), // second sequence
     c('K','♦'), joker(), c('9','♣'),     // K=10, joker=0, 9=9 -> 19 deadwood
   ];
   const g = RummyRules.computeBestGrouping(hand, '5');
   ok('ungrouped joker contributes 0 deadwood alongside real deadwood cards', g.pureAchieved === true && g.deadwood === 19, g);
+}
+{
+  // 5-card runs (can't be split into runs of 3+) must count as one meld
+  const show = [c('5','♠'), c('6','♠'), c('7','♠'), c('8','♠'), c('9','♠'), c('2','♥'), c('3','♥'), joker(), c('5','♥'), c('K','♠'), c('K','♥'), c('K','♦'), c('K','♣')];
+  ok('5-card pure run + 4-card run + 4-card set is a valid show', RummyRules.isValidDeclare(show, '10'), show);
+  ok('same hand as a loser counts 0', RummyRules.computeBestGrouping(show, '10').deadwood === 0);
+  const show2 = [c('2','♦'), c('3','♦'), c('4','♦'), c('5','♦'), c('6','♦'), c('7','♣'), joker(), c('9','♣'), c('10','♣'), c('J','♣'), c('Q','♥'), c('Q','♠'), c('Q','♣')];
+  ok('5-card pure run + 5-card impure run + set is a valid show', RummyRules.isValidDeclare(show2, 'A'), show2);
+  ok('drop points: points 20/40, pool 201 25/50, pool 51 10/20', RummyRules.dropPoints('points', 0, false) === 20 && RummyRules.dropPoints('points', 0, true) === 40 && RummyRules.dropPoints('pool', 101, true) === 40 && RummyRules.dropPoints('pool', 201, false) === 25 && RummyRules.dropPoints('pool', 201, true) === 50 && RummyRules.dropPoints('pool', 51, true) === 20);
 }
 {
   // chosenMelds + ungrouped must exactly partition the hand (no double count, no gaps)

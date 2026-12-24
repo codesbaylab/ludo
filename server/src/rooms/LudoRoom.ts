@@ -319,7 +319,7 @@ export class LudoRoom extends Room<LudoState> {
       const reason = `${player.name} left the game.`;
       this.state.statusMessage = reason;
       if (this.botSeats.size > 0) { this.clearTimers(); this.recordBotGame('quit').catch(() => {}); return; } // room disposes itself once empty
-      this.checkForfeitWin(reason, 'forfeit');
+      this.markOut(this.state.players.indexOf(player), reason, 'forfeit');
       return;
     }
 
@@ -331,7 +331,7 @@ export class LudoRoom extends Room<LudoState> {
       const reason = `${player.name} disconnected and never reconnected.`;
       this.state.statusMessage = reason;
       if (this.botSeats.size > 0) { this.clearTimers(); this.recordBotGame('quit').catch(() => {}); return; }
-      this.checkForfeitWin(reason, 'timeout');
+      this.markOut(this.state.players.indexOf(player), reason, 'timeout');
       return;
     }
 
@@ -342,6 +342,7 @@ export class LudoRoom extends Room<LudoState> {
     // currently theirs, giving them a fresh window rather than whatever was
     // left when they dropped.
     player.connected = true;
+    if (player.left) return; // already out of the game (missed 3 turns): they can watch, not play
     this.state.statusMessage = `${player.name} reconnected.`;
     if (this.state.currentPlayerIdx !== this.state.players.indexOf(player)) return;
     if (this.state.awaitingMove) {
@@ -354,21 +355,37 @@ export class LudoRoom extends Room<LudoState> {
     }
   }
 
-  /** Called once someone's confirmed gone for good (a consented leave, or
-   *  an unconsented drop whose reconnection grace period expired). If that
-   *  leaves exactly one player still connected, they win by forfeit —
-   *  matching a normal win's path (gameOver, winnerColor, persistResult).
-   *  With 2+ still connected, the game just keeps going: whoever's turn it
-   *  is (now or once the existing roll/select timers naturally cycle past
-   *  the departed player — those timers never checked connection status,
-   *  so they already auto-play an absent player's turn the same way they
-   *  already auto-play an idle-but-connected one) carries on unaffected. */
-  private checkForfeitWin(reason: string, kind: 'forfeit' | 'timeout') {
-    const stillConnected = this.state.players.filter((p) => p.connected);
-    if (stillConnected.length !== 1) return;
-    const winnerIdx = this.state.players.indexOf(stillConnected[0]!);
-    this.declareWinner(winnerIdx, `${stillConnected[0]!.name} wins — ${reason}`, kind);
+  /** A seat is out for good: a consented leave, a reconnect grace that ran out, or 3 missed turns in a row. Its tokens
+   *  leave the board, it takes no more turns and it can't win (it used to stay in the turn order, auto-played by the
+   *  timers, and could still win the pot: rules check, Dec 24 2026). If only one seat is left in, that seat wins. */
+  private markOut(seatIdx: number, reason: string, kind: 'forfeit' | 'timeout') {
+    const player = this.state.players[seatIdx];
+    if (!player || player.left || this.state.gameOver) return;
+    player.left = true;
+    player.tokens.forEach((t) => {
+      t.state = 'yard';
+      t.pos = -1;
+      t.movable = false;
+    });
+    const stillIn = this.state.players.filter((p) => !p.left);
+    if (stillIn.length === 1) {
+      this.declareWinner(this.state.players.indexOf(stillIn[0]!), `${stillIn[0]!.name} wins — ${reason}`, kind);
+      return;
+    }
+    this.state.statusMessage = reason;
+    if (this.state.currentPlayerIdx === seatIdx) {
+      this.clearTimers();
+      this.state.awaitingMove = false;
+      this.schedulePassTurn();
+    }
   }
+
+  // Missed-turn count per seat (3 in a row puts the seat out). A turn counts as missed when a timer acted for the
+  // seat and the player did nothing themselves during that turn.
+  private missedTurns: number[] = [];
+  private timerActedThisTurn = false;
+  private playerActedThisTurn = false;
+  static readonly MAX_MISSED_TURNS = 3;
 
   // --- Turn flow -----------------------------------------------------
 
@@ -388,6 +405,7 @@ export class LudoRoom extends Room<LudoState> {
     if (this.state.turnPassPending) return;
 
     this.rollTimer?.clear();
+    this.playerActedThisTurn = true;
     this.resolveRoll(playerIdx);
   }
 
@@ -447,6 +465,7 @@ export class LudoRoom extends Room<LudoState> {
     if (!token || !token.movable) return;
 
     this.selectTimer?.clear();
+    this.playerActedThisTurn = true;
     this.applyMove(playerIdx, tokenIndex, this.state.diceValue);
   }
 
@@ -570,9 +589,24 @@ export class LudoRoom extends Room<LudoState> {
     this.state.consecutiveSixes = 0;
     this.state.awaitingMove = false;
     this.state.players.forEach((p) => p.tokens.forEach((t) => (t.movable = false)));
-    this.state.currentPlayerIdx = (this.state.currentPlayerIdx + 1) % this.state.players.length;
-    const next = this.currentPlayer();
-    this.state.statusMessage = `${next.name}'s turn.`;
+    const endingIdx = this.state.currentPlayerIdx;
+    const ending = this.state.players[endingIdx]!;
+    if (this.botSeats.size === 0 && !ending.left) {
+      if (this.playerActedThisTurn) this.missedTurns[endingIdx] = 0;
+      else if (this.timerActedThisTurn) this.missedTurns[endingIdx] = (this.missedTurns[endingIdx] ?? 0) + 1;
+    }
+    this.timerActedThisTurn = false;
+    this.playerActedThisTurn = false;
+    const n = this.state.players.length;
+    let next = (endingIdx + 1) % n;
+    for (let step = 0; step < n && this.state.players[next]!.left; step++) next = (next + 1) % n;
+    this.state.currentPlayerIdx = next;
+    if ((this.missedTurns[endingIdx] ?? 0) >= LudoRoom.MAX_MISSED_TURNS && !ending.left) {
+      this.markOut(endingIdx, `${ending.name} missed ${LudoRoom.MAX_MISSED_TURNS} turns in a row and is out.`, 'timeout');
+      if (this.state.gameOver) return;
+    }
+    const nextPlayer = this.currentPlayer();
+    this.state.statusMessage = `${nextPlayer.name}'s turn.`;
     this.armRollTimer(this.state.currentPlayerIdx);
   }
 
@@ -598,7 +632,8 @@ export class LudoRoom extends Room<LudoState> {
     this.rollTimer = this.clock.setTimeout(() => {
       if (this.state.gameOver) return;
       if (this.state.currentPlayerIdx !== playerIdx) return;
-      if (this.state.awaitingMove) return;
+      if (this.state.awaitingMove || this.state.turnPassPending) return;
+      this.timerActedThisTurn = true;
       this.resolveRoll(playerIdx);
     }, this.rollTimeoutMs);
     // A bot rolls on its own after a short "thinking" beat.
@@ -618,6 +653,7 @@ export class LudoRoom extends Room<LudoState> {
     this.selectTimer = this.clock.setTimeout(() => {
       if (this.state.gameOver) return;
       if (!this.state.awaitingMove) return;
+      this.timerActedThisTurn = true;
       this.autoPickToken(playerIdx, options);
     }, this.selectTimeoutMs);
     if (this.botSeats.has(playerIdx)) {

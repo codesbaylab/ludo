@@ -44,7 +44,6 @@ export interface Meld {
   points: number;
 }
 
-type Choice = { type: 'skip' } | { type: 'meld'; meld: Meld; fromPure: 0 | 1 };
 
 export interface BestGrouping {
   deadwood: number;
@@ -282,10 +281,24 @@ function combinationsOfIndices(n: number, k: number): number[][] {
   return result;
 }
 
-// Every valid 3- or 4-card meld found anywhere in `hand`, each tagged with
-// its bitmask over hand indices, kind, purity, and point value.
+// Every valid meld found anywhere in `hand`, each tagged with its bitmask over hand indices, kind, purity and point
+// value: sets of 3-4 cards, and sequences of 3 up to the whole hand. Sequences of 5+ cards matter: a 5-card run can't
+// be split into runs of 3+ (5 = 3 + 2), so a valid show like 5-run + 4 + 4 used to be rejected as invalid (rules
+// check, Dec 24 2026). Long sequences are only looked for among one suit's cards plus the wild cards, which keeps the
+// search small.
 export function generateAllMelds(hand: Card[], wildRank: string): Meld[] {
   const melds: Meld[] = [];
+  const seen = new Set<number>();
+  const add = (indices: number[], kind: 'sequence' | 'set', pure: boolean) => {
+    let mask = 0;
+    indices.forEach((i) => {
+      mask |= 1 << i;
+    });
+    if (seen.has(mask)) return;
+    seen.add(mask);
+    const points = indices.reduce((s, i) => s + pointValue(hand[i]!, wildRank), 0);
+    melds.push({ indices, mask, kind, pure, points });
+  };
   [3, 4].forEach((k) => {
     if (hand.length < k) return;
     const combos = combinationsOfIndices(hand.length, k);
@@ -293,21 +306,31 @@ export function generateAllMelds(hand: Card[], wildRank: string): Meld[] {
       const subset = indices.map((i) => hand[i]!);
       const type = meldType(subset, wildRank);
       if (!type) return;
-      let mask = 0;
-      indices.forEach((i) => {
-        mask |= 1 << i;
-      });
-      const points = subset.reduce((s, c) => s + pointValue(c, wildRank), 0);
-      melds.push({ indices, mask, kind: type.kind, pure: type.pure, points });
+      add(indices, type.kind, type.pure);
     });
   });
+  for (const suit of SUITS) {
+    const pool: number[] = [];
+    hand.forEach((c, i) => {
+      if (c.suit === suit || isWildCard(c, wildRank)) pool.push(i);
+    });
+    if (pool.length < 5) continue;
+    for (let bits = 1; bits < 1 << pool.length; bits++) {
+      let count = 0;
+      for (let b = bits; b; b &= b - 1) count++;
+      if (count < 5) continue;
+      const indices = pool.filter((_, j) => bits & (1 << j));
+      const seq = isValidSequence(indices.map((i) => hand[i]!), wildRank);
+      if (seq) add(indices, 'sequence', seq.pure);
+    }
+  }
   return melds;
 }
 
 // --- Declare validity (winner) --------------------------------------
 
-// 13 cards split exactly into melds (sizes only fit as three 3s + one 4), no
-// leftover, >=2 sequences, >=1 pure. Returns the groups used, or null.
+// 13 cards split exactly into melds (no leftover), >=2 sequences, >=1 pure.
+// Returns the groups used, or null.
 export function findValidDeclareGroups(hand: Card[], wildRank: string): Meld[] | null {
   const melds = generateAllMelds(hand, wildRank);
   const full = (1 << hand.length) - 1;
@@ -339,112 +362,111 @@ export function isValidDeclare(hand: Card[], wildRank: string): boolean {
 
 // --- Scoring / best-grouping (losers) -------------------------------
 
-// Maximize points removed via valid melds subject to >=1 pure sequence being
-// included (real Rummy scoring rule); anything left over counts as deadwood
-// at face value. No pure sequence achievable at all -> max penalty. Bitmask
-// DP over the hand (<=14 cards, so <=16384 states).
-export function computeBestGrouping(hand: Card[], wildRank: string): BestGrouping {
+// A loser's points, by the standard Indian Rummy rule: when the hand holds at least 2 sequences with at least 1 of
+// them pure, only the cards outside its best arrangement of melds count; otherwise EVERY card counts. Either way the
+// count is capped at 80. (Until Dec 24 2026 a hand with no pure sequence was charged a flat 80 even when its cards
+// added up to less, and a pure sequence alone let sets reduce the count; both differed from the standard rule.)
+// Bitmask DP over the hand (<=14 cards) with 6 states: pure sequence seen (0/1) x sequences counted (0/1/2+).
+export interface ScoredGrouping extends BestGrouping {
+  /** true when the hand has 2+ sequences incl. 1+ pure, so its melds reduce the count */
+  qualified: boolean;
+}
+type StateChoice = { type: 'skip' } | { type: 'meld'; meld: Meld; from: number };
+const stateOf = (pure: number, seqs: number) => pure * 3 + Math.min(seqs, 2);
+
+export function computeBestGrouping(hand: Card[], wildRank: string): ScoredGrouping {
   const n = hand.length;
   const totalPoints = hand.reduce((s, c) => s + pointValue(c, wildRank), 0);
-  if (n === 0) return { deadwood: 0, chosenMelds: [], ungroupedIndices: [], pureAchieved: true, totalPoints: 0 };
+  if (n === 0) return { deadwood: 0, chosenMelds: [], ungroupedIndices: [], pureAchieved: true, totalPoints: 0, qualified: true };
 
   const melds = generateAllMelds(hand, wildRank);
   const total = 1 << n;
   const NEG = -Infinity;
-  const dp0 = new Array(total).fill(NEG);
-  const dp1 = new Array(total).fill(NEG);
-  const choice0: Array<Choice | null> = new Array(total).fill(null);
-  const choice1: Array<Choice | null> = new Array(total).fill(null);
-  dp0[0] = 0;
+  const dp: number[][] = [];
+  const choice: Array<Array<StateChoice | null>> = [];
+  for (let st = 0; st < 6; st++) {
+    dp.push(new Array(total).fill(NEG));
+    choice.push(new Array(total).fill(null));
+  }
+  dp[0]![0] = 0;
 
   for (let mask = 1; mask < total; mask++) {
     const lb = mask & -mask;
     const rest = mask ^ lb;
-
-    if (dp0[rest] > dp0[mask]) {
-      dp0[mask] = dp0[rest];
-      choice0[mask] = { type: 'skip' };
+    for (let st = 0; st < 6; st++) {
+      if (dp[st]![rest]! > dp[st]![mask]!) {
+        dp[st]![mask] = dp[st]![rest]!;
+        choice[st]![mask] = { type: 'skip' };
+      }
     }
-    if (dp1[rest] > dp1[mask]) {
-      dp1[mask] = dp1[rest];
-      choice1[mask] = { type: 'skip' };
-    }
-
     for (let mi = 0; mi < melds.length; mi++) {
       const m = melds[mi]!;
       if ((m.mask & lb) === 0) continue;
       if ((m.mask & mask) !== m.mask) continue;
       const prevMask = mask & ~m.mask;
-
-      if (m.pure) {
-        const best = Math.max(dp0[prevMask], dp1[prevMask]);
-        if (best !== NEG) {
-          const val = best + m.points;
-          if (val > dp1[mask]) {
-            dp1[mask] = val;
-            choice1[mask] = { type: 'meld', meld: m, fromPure: dp1[prevMask] >= dp0[prevMask] ? 1 : 0 };
-          }
-        }
-      } else {
-        if (dp0[prevMask] !== NEG) {
-          const val0 = dp0[prevMask] + m.points;
-          if (val0 > dp0[mask]) {
-            dp0[mask] = val0;
-            choice0[mask] = { type: 'meld', meld: m, fromPure: 0 };
-          }
-        }
-        if (dp1[prevMask] !== NEG) {
-          const val1 = dp1[prevMask] + m.points;
-          if (val1 > dp1[mask]) {
-            dp1[mask] = val1;
-            choice1[mask] = { type: 'meld', meld: m, fromPure: 1 };
-          }
+      const isSeq = m.kind === 'sequence';
+      for (let from = 0; from < 6; from++) {
+        const prev = dp[from]![prevMask]!;
+        if (prev === NEG) continue;
+        const p = Math.floor(from / 3);
+        const q = from % 3;
+        const to = stateOf(p || (isSeq && m.pure) ? 1 : 0, q + (isSeq ? 1 : 0));
+        const val = prev + m.points;
+        if (val > dp[to]![mask]!) {
+          dp[to]![mask] = val;
+          choice[to]![mask] = { type: 'meld', meld: m, from };
         }
       }
     }
   }
 
   const full = total - 1;
-  const usesPure = dp1[full];
-  if (usesPure === NEG) {
-    // Real rule: no pure sequence at all means the flat "full count" penalty
-    // (80), regardless of what the cards actually add up to — not capped at
-    // the hand's own total.
+  const walk = (startState: number) => {
+    const chosen: Meld[] = [];
+    const ungrouped: number[] = [];
+    let curMask = full;
+    let st = startState;
+    while (curMask !== 0) {
+      const c = choice[st]![curMask];
+      if (!c || c.type === 'skip') {
+        const lowBit = curMask & -curMask;
+        ungrouped.push(Math.log2(lowBit));
+        curMask ^= lowBit;
+      } else {
+        chosen.push(c.meld);
+        curMask &= ~c.meld.mask;
+        st = c.from;
+      }
+    }
+    return { chosen, ungrouped };
+  };
+
+  const QUALIFIED = stateOf(1, 2);
+  if (dp[QUALIFIED]![full] !== NEG) {
+    const { chosen, ungrouped } = walk(QUALIFIED);
     return {
-      deadwood: MAX_PENALTY,
-      chosenMelds: [],
-      ungroupedIndices: hand.map((_, i) => i),
-      pureAchieved: false,
+      deadwood: Math.min(MAX_PENALTY, totalPoints - dp[QUALIFIED]![full]!),
+      chosenMelds: chosen,
+      ungroupedIndices: ungrouped,
+      pureAchieved: true,
       totalPoints,
+      qualified: true,
     };
   }
-
-  const chosen: Meld[] = [];
-  const ungrouped: number[] = [];
-  let curMask = full;
-  let pureFlag: 0 | 1 = 1;
-  while (curMask !== 0) {
-    const c: Choice | null = pureFlag ? choice1[curMask]! : choice0[curMask]!;
-    if (!c || c.type === 'skip') {
-      const lowBit = curMask & -curMask;
-      ungrouped.push(Math.log2(lowBit));
-      curMask ^= lowBit;
-    } else {
-      chosen.push(c.meld);
-      curMask &= ~c.meld.mask;
-      pureFlag = c.fromPure;
-    }
+  // Not qualified: every card counts (max 80). The melds returned are only a display hint for the player (the best
+  // arrangement that includes a pure sequence, when there is one).
+  let bestPureState = -1;
+  for (const st of [stateOf(1, 1), stateOf(1, 0)]) {
+    if (dp[st]![full] !== NEG && (bestPureState === -1 || dp[st]![full]! > dp[bestPureState]![full]!)) bestPureState = st;
   }
-
+  const hint = bestPureState === -1 ? { chosen: [], ungrouped: hand.map((_, i) => i) } : walk(bestPureState);
   return {
-    // Even with a pure sequence secured, a cheap one (e.g. A-2-3) can leave
-    // expensive cards ungrouped — real Rummy still caps a loser's score at
-    // the flat max penalty (80), not just the no-pure-sequence case.
-    deadwood: Math.min(MAX_PENALTY, totalPoints - usesPure),
-    chosenMelds: chosen,
-    ungroupedIndices: ungrouped,
-    pureAchieved: true,
+    deadwood: Math.min(MAX_PENALTY, totalPoints),
+    chosenMelds: hint.chosen,
+    ungroupedIndices: hint.ungrouped,
+    pureAchieved: bestPureState !== -1,
     totalPoints,
+    qualified: false,
   };
 }
 
@@ -494,4 +516,14 @@ export function firstActiveFrom(start: number, count: number, poolPlayers: PoolP
     if (!poolPlayers[candidate]!.eliminated) return candidate;
   }
   return -1;
+}
+
+// --- Drop ---------------------------------------------------------------
+// A player may drop out of a hand at the start of their turn, before drawing. A first drop (before their first draw
+// of the hand) costs less than a middle drop (after they have drawn at least once). Standard values: Points and Pool
+// 101 = 20 / 40, Pool 201 = 25 / 50. Pool 51 uses 10 / 20.
+export function dropPoints(mode: 'points' | 'pool', poolLimit: number, middle: boolean): number {
+  if (mode === 'pool' && poolLimit === 201) return middle ? 50 : 25;
+  if (mode === 'pool' && poolLimit === 51) return middle ? 20 : 10;
+  return middle ? 40 : 20;
 }

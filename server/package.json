@@ -26,7 +26,8 @@
     "xpub": "tsx src/tools/xpub.ts",
     "test:bsc": "tsx src/test/testBsc.ts",
     "test:xpub": "tsx src/test/testXpub.ts",
-    "test:watcher": "tsx src/test/testWatcherCatchup.ts"
+    "test:watcher": "tsx src/test/testWatcherCatchup.ts",
+    "test:sim:rules": "tsx src/test/simulateRulesFixes.ts"
   },
   "dependencies": {
     "@colyseus/schema": "^2.0.35",

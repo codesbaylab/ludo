@@ -348,7 +348,7 @@
       // started, "disconnected" covers both someone mid-reconnect-grace and
       // someone gone for good — the status log/banner carries that nuance,
       // this row just needs to show they're not currently in the game.
-      const name = p.connected ? (p.name || 'Player') : (snapshot.started ? `${p.name || 'Player'} (disconnected)` : 'Waiting…');
+      const name = p.left ? `${p.name || 'Player'} (out)` : p.connected ? (p.name || 'Player') : (snapshot.started ? `${p.name || 'Player'} (disconnected)` : 'Waiting…');
       const dots = Array.from({ length: 4 }, (_, d) => `<span class="${d < p.homeCount ? 'home' : ''}"></span>`).join('');
       row.innerHTML = `
         <div class="avatar-ring" style="background:var(--${p.color});">${escHtml((name[0] || '?').toUpperCase())}</div>
@@ -361,7 +361,7 @@
 
   function renderTurnBanner(snapshot) {
     const p = snapshot.players[snapshot.currentPlayerIdx];
-    const name = p.connected ? p.name : (snapshot.started ? `${p.name} (away)` : 'Waiting');
+    const name = p.left ? `${p.name} (out)` : p.connected ? p.name : (snapshot.started ? `${p.name} (away)` : 'Waiting');
     turnBanner.innerHTML = `<span class="dot dot-${p.color}"></span> ${escHtml(name)}'s Turn`;
   }
 

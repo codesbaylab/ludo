@@ -21,6 +21,10 @@ export class RummyPlayerState extends Schema {
   // Pool mode only; stays 0/false for the whole match in Points mode.
   @type('number') cumulative: number = 0;
   @type('boolean') eliminated: boolean = false;
+  // Out of the current hand: dropped (by choice, after 3 missed turns, or by an invalid declare). Reset every hand.
+  @type('boolean') dropped: boolean = false;
+  // Left the table for good (consented leave, or reconnect grace ran out). Out of every later hand too.
+  @type('boolean') left: boolean = false;
 }
 
 export class RummyState extends Schema {

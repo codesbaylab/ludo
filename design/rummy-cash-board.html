@@ -300,6 +300,7 @@
         <div class="hand-row" id="hand-row"></div>
 
         <div class="action-bar">
+          <button class="btn btn-secondary" id="btn-drop" disabled>Drop</button>
           <button class="btn btn-secondary" id="btn-discard" disabled>Discard</button>
           <button class="btn btn-declare" id="btn-declare" disabled>Declare</button>
         </div>
@@ -365,6 +366,8 @@
   let room = null;
   let mySeatIdx = -1;
   let myHand = []; // from the private 'hand' message — never derived from room.state
+  // Whether I've drawn at least once this hand (a drop is then a middle drop). Cosmetic: the server decides the points.
+  let dropMiddle = false;
   let selectedCardId = null;
   let handGroupTags = [];
   let lastSnapshot = null;
@@ -430,6 +433,9 @@
       el.className = 'hand-hint';
     } else if (!grouping.pureAchieved) {
       el.textContent = 'Need a pure sequence — an unbroken run with no wild cards.';
+      el.className = 'hand-hint need-pure';
+    } else if (grouping.qualified === false) {
+      el.textContent = 'Need a second sequence — until then every card counts.';
       el.className = 'hand-hint need-pure';
     } else if (grouping.deadwood === 0) {
       el.textContent = '✓ Ready to declare!';
@@ -557,6 +563,8 @@
     if (top && top.id) pile.classList.remove('empty'); else pile.classList.add('empty');
 
     const canDraw = isMyTurn(snapshot) && snapshot.phase === 'draw';
+    const me = snapshot.players[mySeatIdx];
+    document.getElementById('btn-drop').disabled = !canDraw || !me || me.dropped || me.eliminated;
     document.getElementById('closed-deck').classList.toggle('disabled', !canDraw);
     pile.classList.toggle('disabled', !canDraw || !(top && top.id));
   }
@@ -572,7 +580,7 @@
       const backsHtml = Array.from({ length: backs }).map(() => '<div class="card-back"></div>').join('');
       el.innerHTML = `
         <div class="avatar" style="background:linear-gradient(135deg,#2ecc71,#178a4c);">${escHtml((p.name || '?')[0].toUpperCase())}</div>
-        <div class="oname">${escHtml(p.connected ? (p.name || 'Player') : (p.name || 'Player') + ' (away)')}</div>
+        <div class="oname">${escHtml((p.name || 'Player') + (p.left ? ' (left)' : p.dropped ? ' (dropped)' : p.connected ? '' : ' (away)'))}</div>
         <div class="ocards">${backsHtml}</div>
         <div class="ocount">${p.handCount} card${p.handCount === 1 ? '' : 's'}</div>
         ${i === snapshot.currentPlayerIdx ? '<div class="oturn-label">Their turn</div>' : ''}
@@ -787,6 +795,14 @@
     if (!(lastSnapshot.discardTop && lastSnapshot.discardTop.id)) return;
     room.send('draw', { source: 'discard' });
   });
+  document.getElementById('btn-drop').addEventListener('click', async () => {
+    if (!lastSnapshot || !isMyTurn(lastSnapshot) || lastSnapshot.phase !== 'draw') return;
+    const me = lastSnapshot.players[mySeatIdx];
+    const middle = dropMiddle;
+    const pts = RummyRules.dropPoints(MODE, lastSnapshot.poolLimit, middle);
+    if (!me || !(await ludoConfirm({ tone: 'warn', icon: '🏳️', title: 'Drop this hand?', message: `You leave this hand and take ${pts} points.`, confirmText: 'Drop', cancelText: 'Keep playing' }))) return;
+    room.send('drop');
+  });
   document.getElementById('btn-discard').addEventListener('click', () => {
     if (!selectedCardId || !lastSnapshot || !interactiveNow(lastSnapshot)) return;
     room.send('discard', { cardId: selectedCardId });
@@ -820,7 +836,11 @@
 
     room.onMessage('hand', (msg) => {
       if (!myHand.length && (msg.cards || []).length >= 13) sfxShuffle(); // first deal
+      const oldIds = new Set(myHand.map(c => c.id));
       myHand = msg.cards || [];
+      // A fresh deal shares (almost) no cards with the previous hand: start counting draws again.
+      if (myHand.filter(c => oldIds.has(c.id)).length < 10) dropMiddle = false;
+      if (myHand.length === 14) dropMiddle = true;
       selectedCardId = null;
       if (lastSnapshot) renderAll(lastSnapshot);
     });

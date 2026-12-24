@@ -13,6 +13,9 @@ export class PlayerState extends Schema {
   @type('string') color: string = '';
   @type('number') homeCount: number = 0;
   @type('boolean') connected: boolean = false;
+  // True once this seat is out of the game for good (left, reconnect grace ran out, or missed 3 turns in a row).
+  // An out seat takes no more turns, its tokens leave the board and it can't win.
+  @type('boolean') left: boolean = false;
   @type([TokenState]) tokens = new ArraySchema<TokenState>();
 }
 

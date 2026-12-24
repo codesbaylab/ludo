@@ -140,6 +140,7 @@ export class RummyRoom extends Room<RummyState> {
     this.onMessage('draw', (client, message) => this.handleDraw(client, message));
     this.onMessage('discard', (client, message) => this.handleDiscard(client, message));
     this.onMessage('declare', (client, message) => this.handleDeclare(client, message));
+    this.onMessage('drop', (client) => this.handleDrop(client));
   }
 
   /** Backstop: a bad message must never take the whole server (and every table on it) down. Colyseus routes any
@@ -290,8 +291,7 @@ export class RummyRoom extends Room<RummyState> {
     }
 
     if (consented) {
-      this.state.statusMessage = `${player.name} left the game.`;
-      this.checkForfeit('forfeit');
+      this.leaveTable(seatIdx, `${player.name} left the game.`, 'forfeit');
       return;
     }
 
@@ -299,12 +299,12 @@ export class RummyRoom extends Room<RummyState> {
     try {
       await this.allowReconnection(client, this.reconnectGraceSeconds);
     } catch {
-      this.state.statusMessage = `${player.name} disconnected and never reconnected.`;
-      this.checkForfeit('timeout');
+      this.leaveTable(seatIdx, `${player.name} disconnected and never reconnected.`, 'timeout');
       return;
     }
 
     player.connected = true;
+    if (player.left) return;
     this.state.statusMessage = `${player.name} reconnected.`;
     this.sendHandTo(seatIdx);
     if (this.state.currentPlayerIdx !== seatIdx) return;
@@ -312,55 +312,128 @@ export class RummyRoom extends Room<RummyState> {
     else if (this.state.phase === 'discard') this.armDiscardTimer(seatIdx);
   }
 
-  /** Mirrors LudoRoom.checkForfeitWin's philosophy (2+ connected keeps
-   *  playing unaffected — the existing timers already auto-act through a
-   *  disconnected player's turn), but a card game can't just let the game
-   *  "continue" once only one player is left: nobody else can take the
-   *  actions needed to finish the hand fairly. So the sole survivor is
-   *  awarded the current hand outright (and, in Pool mode, the whole
-   *  match — every other seat is force-eliminated), with everyone who
-   *  isn't the survivor scored at the flat max penalty for this hand as
-   *  a forfeit penalty, same as a real declare-invalid. */
-  private checkForfeit(kind: 'forfeit' | 'timeout') {
+  // --- Leaving, dropping, missed turns -----------------------------------
+  // Who is still playing the current hand: not eliminated (Pool), not dropped this hand, not gone from the table.
+  private inHand(i: number): boolean {
+    const p = this.state.players[i];
+    return !!p && !p.eliminated && !p.dropped && !p.left;
+  }
+
+  private nextInHand(from: number): number {
+    const n = this.state.players.length;
+    for (let step = 1; step <= n; step++) {
+      const i = (from + step) % n;
+      if (this.inHand(i)) return i;
+    }
+    return -1;
+  }
+
+  /** A seat is gone for good (consented leave, or reconnect grace ran out). Points: it counts as a drop for this hand
+   *  (first or middle). Pool: the player is eliminated (leaving a pool forfeits the entry). Play goes on for everyone
+   *  else; when only one player is left in the hand, they win it. Counting only players still in the game fixes a
+   *  Pool table that stayed stuck (and then crashed) when its last active players left while eliminated players
+   *  were still watching (rules check, Dec 24 2026). */
+  private leaveTable(seatIdx: number, reason: string, kind: 'forfeit' | 'timeout') {
     if (this.state.matchOver) return;
+    const player = this.state.players[seatIdx]!;
+    if (player.left) return;
+    const wasInHand = this.inHand(seatIdx) && this.state.phase !== 'hand-over';
+    player.left = true;
     this.endReason = kind;
-    const stillConnected = this.state.players.filter((p) => p.connected);
-    if (stillConnected.length !== 1) return;
-    const winnerIdx = this.state.players.indexOf(stillConnected[0]!);
+    if (this.mode === 'pool') {
+      player.eliminated = true;
+      player.cumulative = Math.max(player.cumulative, this.state.poolLimit);
+    }
+    if (wasInHand) {
+      this.dropPts[seatIdx] = Engine.dropPoints(this.mode, this.state.poolLimit, !!this.hasDrawn[seatIdx]);
+      player.dropped = true;
+    }
+    this.state.statusMessage = reason;
+    this.afterSeatOut(seatIdx);
+  }
 
-    this.clearTimers();
-    const points = this.state.players.map((_, i) => (i === winnerIdx ? 0 : Engine.MAX_PENALTY));
-    // Record the result the same way a normal finishHand does — the client's
-    // result popup reads these (a forfeit used to leave winnerIdx at -1 and crash it).
-    this.state.lastHandWinnerIdx = winnerIdx;
-    this.state.lastHandPoints = new ArraySchema<number>();
-    points.forEach((p) => this.state.lastHandPoints.push(p));
-    this.state.phase = 'hand-over';
+  private handleDrop(client: Client) {
+    const playerIdx = this.state.players.findIndex((p) => p.sessionId === client.sessionId);
+    if (playerIdx === -1 || this.state.matchOver) return;
+    if (playerIdx !== this.state.currentPlayerIdx || this.state.phase !== 'draw' || !this.inHand(playerIdx)) return;
+    this.missedTurns[playerIdx] = 0;
+    this.applyDrop(playerIdx, !!this.hasDrawn[playerIdx], '');
+  }
 
-    if (this.mode === 'points') {
-      this.finishHandPoints(points, winnerIdx);
+  /** Takes a seat out of the current hand with `points` charged for it (a drop, or 80 for an invalid declare). */
+  private applyDrop(seatIdx: number, middle: boolean, why: string, points?: number) {
+    const player = this.state.players[seatIdx]!;
+    const pts = points ?? Engine.dropPoints(this.mode, this.state.poolLimit, middle);
+    this.dropPts[seatIdx] = pts;
+    player.dropped = true;
+    this.state.statusMessage = why || `${player.name} dropped (${pts} points).`;
+    this.afterSeatOut(seatIdx);
+  }
+
+  private afterSeatOut(seatIdx: number) {
+    if (this.state.matchOver) return;
+    if (this.state.phase === 'hand-over') {
+      // Between Pool hands: the next deal (or the end of the match) is decided when the pause ends.
+      if (this.mode === 'pool' && Engine.isPoolOver(this.poolPlayersFromState())) {
+        this.handEndTimer?.clear();
+        this.finishHandPool([], undefined, true);
+      }
       return;
     }
+    const left = this.state.players.map((_, i) => i).filter((i) => this.inHand(i));
+    if (left.length === 1) {
+      this.finishHand({ winnerIdx: left[0]! });
+      return;
+    }
+    if (left.length === 0) {
+      // Nobody left in this hand (cannot happen with 2+ seats, as the last one standing wins above). Fail safe.
+      this.clearTimers();
+      this.state.matchOver = true;
+      return;
+    }
+    if (this.state.currentPlayerIdx === seatIdx) {
+      this.clearTimers();
+      this.endTurn(seatIdx);
+      const nextIdx = this.nextInHand(seatIdx);
+      this.state.currentPlayerIdx = nextIdx;
+      this.state.phase = 'draw';
+      this.armDrawTimer(nextIdx);
+    }
+  }
 
-    // Pool: force-eliminate every other still-active seat immediately so
-    // isPoolOver reads true and the survivor takes the whole pot, same as
-    // reaching the cap naturally.
-    this.state.players.forEach((p, i) => {
-      if (i === winnerIdx) return;
-      p.cumulative = Math.max(p.cumulative, this.state.poolLimit);
-      p.eliminated = true;
-    });
-    this.finishHandPool(points, winnerIdx, true);
+  // Missed-turn tracking: a turn where a timer acted and the player did nothing themselves counts as missed. On the
+  // 3rd missed turn in a row the player is dropped (middle drop) when their next turn's draw timer runs out, so a table
+  // can no longer keep going forever with nobody playing (rules check, Dec 24 2026).
+  static readonly MAX_MISSED_TURNS = 3;
+  private missedTurns: number[] = [];
+  private hasDrawn: boolean[] = [];
+  private dropPts: number[] = [];
+  private timerActedThisTurn = false;
+  private playerActedThisTurn = false;
+
+  /** Books the turn that `seatIdx` just finished for the missed-turn count. */
+  private endTurn(seatIdx: number) {
+    if (this.playerActedThisTurn) this.missedTurns[seatIdx] = 0;
+    else if (this.timerActedThisTurn) this.missedTurns[seatIdx] = (this.missedTurns[seatIdx] ?? 0) + 1;
+    this.timerActedThisTurn = false;
+    this.playerActedThisTurn = false;
   }
 
   // --- Hand lifecycle -----------------------------------------------------
 
   private startNewHand() {
     const playerCount = this.state.players.length;
-    const deal = Engine.dealNewRound(playerCount);
+    // Only seats still in the match get cards (eliminated Pool players and players who left get none).
+    const seats = this.state.players.map((_, i) => i).filter((i) => !this.state.players[i]!.eliminated && !this.state.players[i]!.left);
+    const deal = Engine.dealNewRound(seats.length);
 
-    this.hands = deal.hands;
+    this.hands = this.state.players.map(() => []);
+    seats.forEach((seat, k) => (this.hands[seat] = deal.hands[k]!));
     this.deck = { closedDeck: deal.closedDeck, discardPile: deal.discardPile };
+    this.hasDrawn = this.state.players.map(() => false);
+    this.dropPts = this.state.players.map(() => 0);
+    this.timerActedThisTurn = false;
+    this.playerActedThisTurn = false;
 
     this.state.handNumber++;
     this.state.wildRank = deal.wildRank;
@@ -370,13 +443,11 @@ export class RummyRoom extends Room<RummyState> {
     this.state.lastHandPoints = new ArraySchema<number>();
 
     this.state.players.forEach((p, i) => {
+      p.dropped = false;
       p.handCount = this.hands[i]!.length;
     });
 
-    const startIdx =
-      this.mode === 'pool'
-        ? Engine.firstActiveFrom((this.state.currentPlayerIdx + 1) % playerCount, playerCount, this.poolPlayersFromState())
-        : 0;
+    const startIdx = this.mode === 'pool' ? this.nextInHand(this.state.currentPlayerIdx) : 0;
     this.state.currentPlayerIdx = startIdx;
     this.state.phase = 'draw';
     const starter = this.state.players[startIdx]!;
@@ -405,6 +476,7 @@ export class RummyRoom extends Room<RummyState> {
     const playerIdx = this.state.players.findIndex((p) => p.sessionId === client.sessionId);
     if (playerIdx === -1 || this.state.matchOver) return;
     if (playerIdx !== this.state.currentPlayerIdx || this.state.phase !== 'draw') return;
+    this.playerActedThisTurn = true;
     this.applyDraw(playerIdx, message?.source === 'discard' ? 'discard' : 'closed');
   }
 
@@ -422,6 +494,7 @@ export class RummyRoom extends Room<RummyState> {
     if (!card) return;
 
     this.hands[playerIdx]!.push(card);
+    this.hasDrawn[playerIdx] = true;
     const player = this.state.players[playerIdx]!;
     player.handCount = this.hands[playerIdx]!.length;
     this.syncDeckCounts();
@@ -438,6 +511,7 @@ export class RummyRoom extends Room<RummyState> {
     if (playerIdx === -1 || this.state.matchOver) return;
     if (playerIdx !== this.state.currentPlayerIdx || this.state.phase !== 'discard') return;
     if (typeof message?.cardId !== 'string') return;
+    this.playerActedThisTurn = true;
     this.applyDiscard(playerIdx, message.cardId);
   }
 
@@ -454,7 +528,8 @@ export class RummyRoom extends Room<RummyState> {
     this.discardTimer?.clear();
     this.sendHandTo(playerIdx);
 
-    const nextIdx = Engine.firstActiveFrom((playerIdx + 1) % this.state.players.length, this.state.players.length, this.poolPlayersFromState());
+    this.endTurn(playerIdx);
+    const nextIdx = this.nextInHand(playerIdx);
     this.state.currentPlayerIdx = nextIdx;
     this.state.phase = 'draw';
     this.state.statusMessage = `${this.state.players[nextIdx]!.name}'s turn — draw a card.`;
@@ -471,6 +546,7 @@ export class RummyRoom extends Room<RummyState> {
     const idx = hand.findIndex((c) => c.id === message.cardId);
     if (idx === -1) return;
     const [setAside] = hand.splice(idx, 1);
+    this.state.players[playerIdx]!.handCount = hand.length;
     const hand13 = hand; // remaining 13 cards, still this.hands[playerIdx] by reference
 
     this.discardTimer?.clear();
@@ -480,10 +556,15 @@ export class RummyRoom extends Room<RummyState> {
     this.deck.discardPile.push(setAside!);
     this.syncDeckCounts();
 
+    this.playerActedThisTurn = true;
+    this.missedTurns[playerIdx] = 0;
     if (Engine.isValidDeclare(hand13, this.state.wildRank)) {
       this.finishHand({ winnerIdx: playerIdx });
     } else {
-      this.finishHand({ invalidDeclareBy: playerIdx });
+      // Standard rule: a wrong show costs the declarer 80 points and takes them out of the hand; everyone else keeps
+      // playing (with 2 players that means the other player wins the hand at once).
+      const who = this.state.players[playerIdx]!.name;
+      this.applyDrop(playerIdx, true, `${who} declared invalidly and takes the ${Engine.MAX_PENALTY}-point penalty.`, Engine.MAX_PENALTY);
     }
   }
 
@@ -502,7 +583,9 @@ export class RummyRoom extends Room<RummyState> {
       const winnerIdx = result.winnerIdx!;
       for (let i = 0; i < playerCount; i++) {
         if (i === winnerIdx) continue;
-        points[i] = Engine.computeBestGrouping(this.hands[i]!, this.state.wildRank).deadwood;
+        const p = this.state.players[i]!;
+        if (p.eliminated && this.mode === 'pool' && !p.dropped) continue; // not in this hand
+        points[i] = p.dropped ? this.dropPts[i] ?? 0 : Engine.computeBestGrouping(this.hands[i]!, this.state.wildRank).deadwood;
       }
       this.state.lastHandWinnerIdx = winnerIdx;
       const who = this.state.players[winnerIdx]!.name;
@@ -560,7 +643,9 @@ export class RummyRoom extends Room<RummyState> {
 
     if (Engine.isPoolOver(this.poolPlayersFromState())) {
       this.state.matchOver = true;
-      const survivor = Engine.activePoolPlayers(this.poolPlayersFromState())[0]!;
+      const survivor = Engine.activePoolPlayers(this.poolPlayersFromState())[0];
+      this.clearTimers();
+      if (!survivor) { console.error('[rummy] pool over with no survivor; holds will be refunded'); return; }
       this.settling = this.persistPoolMatch(survivor.idx).catch((err) => console.error('[rummy] persistPoolMatch failed:', err));
       return;
     }
@@ -585,6 +670,14 @@ export class RummyRoom extends Room<RummyState> {
     this.drawTimer = this.clock.setTimeout(() => {
       if (this.state.matchOver) return;
       if (this.state.currentPlayerIdx !== playerIdx || this.state.phase !== 'draw') return;
+      if ((this.missedTurns[playerIdx] ?? 0) >= RummyRoom.MAX_MISSED_TURNS - 1) {
+        // 3rd missed turn in a row: dropped from this hand (middle drop) instead of being auto-played again.
+        this.missedTurns[playerIdx] = 0;
+        const who = this.state.players[playerIdx]!.name;
+        this.applyDrop(playerIdx, true, `${who} missed ${RummyRoom.MAX_MISSED_TURNS} turns in a row and is dropped.`);
+        return;
+      }
+      this.timerActedThisTurn = true;
       this.applyDraw(playerIdx, 'closed');
     }, this.drawTimeoutMs);
   }
@@ -600,6 +693,7 @@ export class RummyRoom extends Room<RummyState> {
       // discard server-side — this only fires when a player has gone idle,
       // so keeping the table moving matters far more than optimizing their
       // discard for them.
+      this.timerActedThisTurn = true;
       const hand = this.hands[playerIdx]!;
       const lastCard = hand[hand.length - 1];
       if (lastCard) this.applyDiscard(playerIdx, lastCard.id);

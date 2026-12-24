@@ -212,8 +212,20 @@
 
   // Every valid 3- or 4-card meld found anywhere in `hand`, each tagged
   // with its bitmask over hand indices, kind, purity, and point value.
+  // Sets of 3-4 cards, and sequences of 3 up to the whole hand. Sequences of 5+ cards matter: a 5-card run can't be
+  // split into runs of 3+ (5 = 3 + 2), so a valid show like 5-run + 4 + 4 used to be rejected. Long sequences are only
+  // looked for among one suit's cards plus the wild cards. Mirrors server/src/rummy/engine.ts.
   function generateAllMelds(hand, wildRank) {
     var melds = [];
+    var seen = {};
+    function add(indices, kind, pure) {
+      var mask = 0;
+      indices.forEach(function (i) { mask |= (1 << i); });
+      if (seen[mask]) return;
+      seen[mask] = true;
+      var points = indices.reduce(function (s, i) { return s + pointValue(hand[i], wildRank); }, 0);
+      melds.push({ indices: indices, mask: mask, kind: kind, pure: pure, points: points });
+    }
     [3, 4].forEach(function (k) {
       if (hand.length < k) return;
       var combos = combinationsOfIndices(hand.length, k);
@@ -221,11 +233,23 @@
         var subset = indices.map(function (i) { return hand[i]; });
         var type = meldType(subset, wildRank);
         if (!type) return;
-        var mask = 0;
-        indices.forEach(function (i) { mask |= (1 << i); });
-        var points = subset.reduce(function (s, c) { return s + pointValue(c, wildRank); }, 0);
-        melds.push({ indices: indices, mask: mask, kind: type.kind, pure: type.pure, points: points });
+        add(indices, type.kind, type.pure);
       });
+    });
+    SUITS.forEach(function (suit) {
+      var pool = [];
+      hand.forEach(function (c, i) { if (c.suit === suit || isWildCard(c, wildRank)) pool.push(i); });
+      if (pool.length < 5) return;
+      for (var bits = 1; bits < (1 << pool.length); bits++) {
+        var count = 0;
+        for (var b = bits; b; b &= b - 1) count++;
+        if (count < 5) continue;
+        var indices = pool.filter(function (_, j) { return bits & (1 << j); });
+        var subset = indices.map(function (i) { return hand[i]; });
+        subset._wildRank = wildRank;
+        var seq = isValidSequence(subset);
+        if (seq) add(indices, 'sequence', seq.pure);
+      }
     });
     return melds;
   }
@@ -292,96 +316,73 @@
 
   // --- Scoring / best-grouping (losers) -------------------------------
 
-  // Maximize points removed via valid melds subject to >=1 pure sequence
-  // being included (real Rummy scoring rule); anything left over counts as
-  // deadwood at face value. No pure sequence achievable at all -> max
-  // penalty. Bitmask DP over the hand (<=14 cards, so <=16384 states).
+  // A loser's points, standard Indian Rummy rule: with at least 2 sequences (1+ pure) only the cards outside the best
+  // arrangement count; otherwise every card counts. Capped at 80 either way. 6-state bitmask DP:
+  // pure sequence seen (0/1) x sequences counted (0/1/2+). Mirrors server/src/rummy/engine.ts.
   function computeBestGrouping(hand, wildRank) {
     var n = hand.length;
     var totalPoints = hand.reduce(function (s, c) { return s + pointValue(c, wildRank); }, 0);
-    if (n === 0) return { deadwood: 0, chosenMelds: [], ungroupedIndices: [], pureAchieved: true, totalPoints: 0 };
+    if (n === 0) return { deadwood: 0, chosenMelds: [], ungroupedIndices: [], pureAchieved: true, totalPoints: 0, qualified: true };
 
     var melds = generateAllMelds(hand, wildRank);
     var total = 1 << n;
     var NEG = -Infinity;
-    var dp0 = new Array(total).fill(NEG);
-    var dp1 = new Array(total).fill(NEG);
-    var choice0 = new Array(total).fill(null);
-    var choice1 = new Array(total).fill(null);
-    dp0[0] = 0;
+    var dp = [], choice = [];
+    for (var st0 = 0; st0 < 6; st0++) { dp.push(new Array(total).fill(NEG)); choice.push(new Array(total).fill(null)); }
+    dp[0][0] = 0;
+    function stateOf(p, q) { return p * 3 + Math.min(q, 2); }
 
     for (var mask = 1; mask < total; mask++) {
       var lb = mask & (-mask);
       var rest = mask ^ lb;
-
-      if (dp0[rest] > dp0[mask]) { dp0[mask] = dp0[rest]; choice0[mask] = { type: 'skip' }; }
-      if (dp1[rest] > dp1[mask]) { dp1[mask] = dp1[rest]; choice1[mask] = { type: 'skip' }; }
-
+      for (var st = 0; st < 6; st++) {
+        if (dp[st][rest] > dp[st][mask]) { dp[st][mask] = dp[st][rest]; choice[st][mask] = { type: 'skip' }; }
+      }
       for (var mi = 0; mi < melds.length; mi++) {
         var m = melds[mi];
         if ((m.mask & lb) === 0) continue;
         if ((m.mask & mask) !== m.mask) continue;
         var prevMask = mask & ~m.mask;
-
-        if (m.pure) {
-          var best = Math.max(dp0[prevMask], dp1[prevMask]);
-          if (best !== NEG) {
-            var val = best + m.points;
-            if (val > dp1[mask]) {
-              dp1[mask] = val;
-              choice1[mask] = { type: 'meld', meld: m, fromPure: dp1[prevMask] >= dp0[prevMask] ? 1 : 0 };
-            }
-          }
-        } else {
-          if (dp0[prevMask] !== NEG) {
-            var val0 = dp0[prevMask] + m.points;
-            if (val0 > dp0[mask]) { dp0[mask] = val0; choice0[mask] = { type: 'meld', meld: m, fromPure: 0 }; }
-          }
-          if (dp1[prevMask] !== NEG) {
-            var val1 = dp1[prevMask] + m.points;
-            if (val1 > dp1[mask]) { dp1[mask] = val1; choice1[mask] = { type: 'meld', meld: m, fromPure: 1 }; }
-          }
+        var isSeq = m.kind === 'sequence';
+        for (var from = 0; from < 6; from++) {
+          var prev = dp[from][prevMask];
+          if (prev === NEG) continue;
+          var p = Math.floor(from / 3), q = from % 3;
+          var to = stateOf(p || (isSeq && m.pure) ? 1 : 0, q + (isSeq ? 1 : 0));
+          var val = prev + m.points;
+          if (val > dp[to][mask]) { dp[to][mask] = val; choice[to][mask] = { type: 'meld', meld: m, from: from }; }
         }
       }
     }
 
     var full = total - 1;
-    var usesPure = dp1[full];
-    if (usesPure === NEG) {
-      // Real rule: no pure sequence at all means the flat "full count"
-      // penalty (80), regardless of what the cards actually add up to —
-      // not capped at the hand's own total.
-      return { deadwood: MAX_PENALTY, chosenMelds: [], ungroupedIndices: hand.map(function (_, i) { return i; }), pureAchieved: false, totalPoints: totalPoints };
-    }
-
-    var chosen = [];
-    var ungrouped = [];
-    var curMask = full;
-    var pureFlag = 1;
-    while (curMask !== 0) {
-      var c = pureFlag ? choice1[curMask] : choice0[curMask];
-      if (c.type === 'skip') {
-        var lowBit = curMask & (-curMask);
-        ungrouped.push(Math.log2(lowBit));
-        curMask ^= lowBit;
-      } else {
-        chosen.push(c.meld);
-        curMask &= ~c.meld.mask;
-        pureFlag = c.fromPure;
+    function walk(startState) {
+      var chosen = [], ungrouped = [], curMask = full, s2 = startState;
+      while (curMask !== 0) {
+        var c = choice[s2][curMask];
+        if (!c || c.type === 'skip') { var lowBit = curMask & (-curMask); ungrouped.push(Math.log2(lowBit)); curMask ^= lowBit; }
+        else { chosen.push(c.meld); curMask &= ~c.meld.mask; s2 = c.from; }
       }
+      return { chosen: chosen, ungrouped: ungrouped };
     }
+    var QUALIFIED = stateOf(1, 2);
+    if (dp[QUALIFIED][full] !== NEG) {
+      var w = walk(QUALIFIED);
+      return { deadwood: Math.min(MAX_PENALTY, totalPoints - dp[QUALIFIED][full]), chosenMelds: w.chosen, ungroupedIndices: w.ungrouped, pureAchieved: true, totalPoints: totalPoints, qualified: true };
+    }
+    // Not qualified: every card counts (max 80). The melds are only a display hint (best arrangement with a pure sequence).
+    var bestPure = -1;
+    [stateOf(1, 1), stateOf(1, 0)].forEach(function (s3) { if (dp[s3][full] !== NEG && (bestPure === -1 || dp[s3][full] > dp[bestPure][full])) bestPure = s3; });
+    var hint = bestPure === -1 ? { chosen: [], ungrouped: hand.map(function (_, i) { return i; }) } : walk(bestPure);
+    return { deadwood: Math.min(MAX_PENALTY, totalPoints), chosenMelds: hint.chosen, ungroupedIndices: hint.ungrouped, pureAchieved: bestPure !== -1, totalPoints: totalPoints, qualified: false };
+  }
 
-    return {
-      // Even with a pure sequence secured, a cheap one (e.g. A-2-3) can
-      // leave expensive cards ungrouped — real Rummy still caps a loser's
-      // score at the flat max penalty (80), not just the no-pure-sequence
-      // case.
-      deadwood: Math.min(MAX_PENALTY, totalPoints - usesPure),
-      chosenMelds: chosen,
-      ungroupedIndices: ungrouped,
-      pureAchieved: true,
-      totalPoints: totalPoints,
-    };
+  // Drop: before your draw at the start of a turn. First drop (no draw yet this hand) / middle drop.
+  // Points and Pool 101 = 20 / 40, Pool 201 = 25 / 50, Pool 51 = 10 / 20. Mirrors server/src/rummy/engine.ts.
+  function dropPoints(mode, poolLimit, middle) {
+    if (mode === 'pool' && poolLimit === 201) return middle ? 50 : 25;
+    if (mode === 'pool' && poolLimit === 51) return middle ? 20 : 10;
+    return middle ? 40 : 20;
   }
 
   // --- Bot AI -----------------------------------------------------------
@@ -477,6 +478,7 @@
     isValidDeclare: isValidDeclare,
     findDeclareOption: findDeclareOption,
     computeBestGrouping: computeBestGrouping,
+    dropPoints: dropPoints,
     botChooseDrawSource: botChooseDrawSource,
     botChooseDiscardIndex: botChooseDiscardIndex,
     createPoolPlayers: createPoolPlayers,
