@@ -14,6 +14,9 @@ services:
       # Production only: comma-separated site origins allowed to call the HTTP API (see server/src/index.ts).
       - key: ALLOWED_ORIGINS
         sync: false
+      # Public key for deposit addresses (npm run xpub on the sweep computer). Never put the seed on this service.
+      - key: BSC_MASTER_XPUB
+        sync: false
   - type: web
     name: ludo-client
     runtime: static

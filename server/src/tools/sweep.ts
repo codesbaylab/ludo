@@ -28,7 +28,7 @@ import fs from 'fs';
 import readline from 'readline';
 import { Contract, formatEther, formatUnits, parseUnits } from 'ethers';
 import { createClient } from '@supabase/supabase-js';
-import { BSC_RPC_URL, USDT_CONTRACT, USDT_DECIMALS, cryptoDepositsEnabled, deriveWallet, getProvider, isBscAddress, checksum } from '../crypto/bsc';
+import { BSC_RPC_URL, USDT_CONTRACT, USDT_DECIMALS, seedAvailable, deriveWallet, getProvider, isBscAddress, checksum } from '../crypto/bsc';
 
 const ERC20 = ['function balanceOf(address) view returns (uint256)', 'function transfer(address to, uint256 amount) returns (bool)'];
 const TRANSFER_GAS = 70_000n; // a BEP20 transfer uses ~52k; headroom for a first-time slot write
@@ -66,7 +66,7 @@ async function listIndexes(): Promise<number[]> {
 interface Source { index: number; address: string; usdt: number }
 
 async function main() {
-  if (!cryptoDepositsEnabled()) throw new Error('BSC_MASTER_SEED is not set in this terminal.');
+  if (!seedAvailable()) throw new Error('BSC_MASTER_SEED is not set in this terminal.');
   const toRaw = arg('to') ?? '';
   if (!isBscAddress(toRaw)) throw new Error('Pass --to <a valid 0x BSC address> - the wallet that receives everything.');
   const to = checksum(toRaw);

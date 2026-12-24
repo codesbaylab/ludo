@@ -351,8 +351,8 @@
       const name = p.connected ? (p.name || 'Player') : (snapshot.started ? `${p.name || 'Player'} (disconnected)` : 'Waiting…');
       const dots = Array.from({ length: 4 }, (_, d) => `<span class="${d < p.homeCount ? 'home' : ''}"></span>`).join('');
       row.innerHTML = `
-        <div class="avatar-ring" style="background:var(--${p.color});">${(name[0] || '?').toUpperCase()}</div>
-        <div class="pname">${name}${i === myPlayerIdx ? ' (You)' : ''}</div>
+        <div class="avatar-ring" style="background:var(--${p.color});">${escHtml((name[0] || '?').toUpperCase())}</div>
+        <div class="pname">${escHtml(name)}${i === myPlayerIdx ? ' (You)' : ''}</div>
         <div class="token-dots" style="color:var(--${p.color});">${dots}</div>
       `;
       panel.appendChild(row);
@@ -362,7 +362,7 @@
   function renderTurnBanner(snapshot) {
     const p = snapshot.players[snapshot.currentPlayerIdx];
     const name = p.connected ? p.name : (snapshot.started ? `${p.name} (away)` : 'Waiting');
-    turnBanner.innerHTML = `<span class="dot dot-${p.color}"></span> ${name}'s Turn`;
+    turnBanner.innerHTML = `<span class="dot dot-${p.color}"></span> ${escHtml(name)}'s Turn`;
   }
 
   function updateDiceUI(snapshot) {
@@ -697,7 +697,7 @@
 
   // Defaults to the live Render deployment; ?server= still overrides for local dev
   // (e.g. ?server=ws://localhost:2567) or pointing at a different deployment.
-  const SERVER_URL = new URLSearchParams(location.search).get('server') || window.LUDO_CONFIG.SERVER_URL;
+  const SERVER_URL = window.LUDO_CONFIG.serverUrl();
   const stakeParam = new URLSearchParams(location.search).get('stake');
   const joinStake = stakeParam === null ? 50 : Math.max(0, Number(stakeParam) || 0);
   const playersParam = Number(new URLSearchParams(location.search).get('players'));

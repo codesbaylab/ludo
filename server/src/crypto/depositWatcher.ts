@@ -108,7 +108,7 @@ async function tick(supabase: SupabaseClient): Promise<void> {
 
 export function startDepositWatcher(): void {
   if (!cryptoDepositsEnabled()) {
-    console.warn('[crypto-watcher] BSC_MASTER_SEED not set — USDT deposit watching disabled.');
+    console.warn('[crypto-watcher] BSC_MASTER_XPUB not set — USDT deposit watching disabled.');
     return;
   }
   const supabase = getSupabase();

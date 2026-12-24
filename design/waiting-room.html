@@ -83,7 +83,7 @@
   const createPrivate = vsBots || new URLSearchParams(location.search).get('room') === 'create';
   const isPrivate = !!joinCode || createPrivate;
   // Same default/override pattern as design/game.js.
-  const SERVER_URL = new URLSearchParams(location.search).get('server') || window.LUDO_CONFIG.SERVER_URL;
+  const SERVER_URL = window.LUDO_CONFIG.serverUrl();
 
   document.getElementById('max-players-value').textContent = String(playerCount);
 
@@ -123,8 +123,8 @@
       const initial = p.connected ? (p.name || '?')[0].toUpperCase() : '?';
       const nameText = p.connected ? (p.name || 'Player') + (isMe ? ' (You)' : '') : 'Waiting for player…';
       chip.innerHTML = `
-        <div class="avatar" style="width:36px; height:36px; font-size:13px; ${avatarStyle}">${initial}</div>
-        <div class="name"${p.connected ? '' : ' style="color:var(--text-faint);"'}>${nameText}</div>
+        <div class="avatar" style="width:36px; height:36px; font-size:13px; ${avatarStyle}">${escHtml(initial)}</div>
+        <div class="name"${p.connected ? '' : ' style="color:var(--text-faint);"'}>${escHtml(nameText)}</div>
         ${p.connected ? `<span class="badge ${isMe ? 'badge-host' : 'badge-ready'}">${isMe ? 'You' : 'Ready'}</span>` : ''}
       `;
       list.appendChild(chip);

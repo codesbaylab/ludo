@@ -94,19 +94,26 @@ treating a single failure as final.
 Custodial USDT (BEP20) deposits, no third-party payment gateway - see `CLAUDE.md`'s
 "Crypto deposits" section. BSC is the only network (Tron and Solana were removed).
 
-- One permanent `0x` address per user, derived from a single server-side BIP39 master seed
-  (`BSC_MASTER_SEED`; `SOLANA_MASTER_SEED`/`TRON_MASTER_SEED` still accepted so an existing phrase keeps working) at
-  `m/44'/60'/0'/0/{index}` - `src/crypto/bsc.ts`. No private key is stored; index 0 is the gas wallet.
+- One permanent `0x` address per user at `m/44'/60'/0'/0/{index}` (`src/crypto/bsc.ts`); index 0 is the gas wallet.
+- **The live server holds only the public key** `BSC_MASTER_XPUB` (the xpub of `m/44'/60'/0'/0`). It can derive every
+  deposit address but cannot sign or spend. The BIP39 seed (`BSC_MASTER_SEED`) lives only on the computer that runs
+  `npm run sweep`. If a seed is ever set on the production server, it logs a warning at boot.
 - `src/crypto/depositAddress.ts` + `POST /api/crypto/deposit-address` hand out a user's address.
 - `src/crypto/depositWatcher.ts` polls every 20s: USDT `Transfer` logs to our addresses, 15 confirmations deep, credited via the
   idempotent `credit_crypto_deposit` RPC (keyed on `<txhash>:<logIndex>`). Scan position kept in `chain_cursors`.
-- Env: `BSC_MASTER_SEED` (required), `BSC_RPC_URL` (set a provider URL in production; the public node is rate-limited),
-  `BSC_USDT_OVERRIDE` (testnet rehearsal), `MIN_DEPOSIT_USDT` (default 1).
+- Env (server): `BSC_MASTER_XPUB` (required for deposits), `BSC_RPC_URL` (set a provider URL in production; the public
+  node is rate-limited), `BSC_USDT_OVERRIDE` (testnet rehearsal), `MIN_DEPOSIT_USDT` (default 1).
 
-**Generate a seed** once, keep it safe, set it in Render's dashboard only:
+**Generate a seed** once, on your own computer, and keep it offline (never in Render, git or chat):
 ```
 node -e "console.log(require('ethers').Wallet.createRandom().mnemonic.phrase)"
 ```
+Then print the xpub for the server and check it derives the same addresses (`npm run test:xpub` covers this offline):
+```
+$env:BSC_MASTER_SEED = "word1 ... word12"   # PowerShell, this terminal only
+npm run xpub
+```
+Set the printed `BSC_MASTER_XPUB` in Render's dashboard.
 
 **Not yet exercised against a live BSC RPC** from the dev sandbox - `npm run test:bsc` checks derivation and the event
 scan offline; rehearse on testnet (`BSC_RPC_URL` + `BSC_USDT_OVERRIDE`) before real funds.

@@ -6,6 +6,7 @@ import { RummyState, RummyPlayerState, CardState } from './schema/RummyState';
 import * as Engine from '../rummy/engine';
 import { getSupabase, authorizeJoin, holdFunds, releaseFunds, settleWallet, getPlatformSettings, Hold } from '../supabase';
 import { newRoomCode } from '../roomCode';
+import { testOverride, sanitizeName } from '../roomOptions';
 
 interface JoinOptions {
   name?: string;
@@ -89,11 +90,12 @@ export class RummyRoom extends Room<RummyState> {
       this.setPrivate(true);
     }
 
-    this.drawTimeoutMs = options.drawTimeoutMs ?? 20000;
-    this.discardTimeoutMs = options.discardTimeoutMs ?? 20000;
-    this.handEndDelayMs = options.handEndDelayMs ?? 3000;
-    this.reconnectGraceSeconds = options.reconnectGraceSeconds ?? 120;
-    this.preStartGraceSeconds = options.preStartGraceSeconds ?? 600;
+    // Test-only timing overrides; ignored in production (see roomOptions.ts).
+    this.drawTimeoutMs = testOverride(options.drawTimeoutMs, 20000);
+    this.discardTimeoutMs = testOverride(options.discardTimeoutMs, 20000);
+    this.handEndDelayMs = testOverride(options.handEndDelayMs, 3000);
+    this.reconnectGraceSeconds = testOverride(options.reconnectGraceSeconds, 120);
+    this.preStartGraceSeconds = testOverride(options.preStartGraceSeconds, 600);
 
     const state = new RummyState();
     state.mode = this.mode;
@@ -109,7 +111,8 @@ export class RummyRoom extends Room<RummyState> {
     const clampCash = (v: number | undefined, dflt: number, lo: number, hi: number) =>
       this.isFree ? v ?? dflt : Math.min(hi, Math.max(lo, r2(Number.isFinite(Number(v)) ? Number(v) : dflt)));
     state.pointValue = this.mode === 'points' ? clampCash(options.pointValue, 1, 0.01, 5) : 0;
-    state.poolLimit = this.mode === 'pool' ? options.poolLimit ?? 101 : 0;
+    // Only the standard pool sizes; anything else falls back to 101.
+    state.poolLimit = this.mode === 'pool' ? (Engine.POOL_SIZES.includes(Number(options.poolLimit)) ? Number(options.poolLimit) : 101) : 0;
     state.entryFee = this.mode === 'pool' ? clampCash(options.entryFee, 100, 0.5, 100) : 0;
 
     for (let i = 0; i < playerCount; i++) {
@@ -181,7 +184,7 @@ export class RummyRoom extends Room<RummyState> {
     }
     const seatIdx = this.state.players.indexOf(slot);
     slot.sessionId = client.sessionId;
-    slot.name = (options.name || `Player ${seatIdx + 1}`).slice(0, 24);
+    slot.name = sanitizeName(options.name, `Player ${seatIdx + 1}`);
     slot.connected = true;
     if (verifiedUserId) this.sessionUserIds[client.sessionId] = verifiedUserId;
 

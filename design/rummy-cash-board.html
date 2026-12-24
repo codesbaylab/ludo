@@ -347,7 +347,7 @@
   const qp = new URLSearchParams(location.search);
   const MODE = qp.get('mode') === 'pool' ? 'pool' : 'points';
   const PLAYER_COUNT = [2, 4].includes(Number(qp.get('players'))) ? Number(qp.get('players')) : 4;
-  const SERVER_URL = qp.get('server') || window.LUDO_CONFIG.SERVER_URL;
+  const SERVER_URL = window.LUDO_CONFIG.serverUrl();
   // Free table (?free=1): real players, play coins, nothing touches the wallet.
   const FREE = qp.get('free') === '1';
   const money = (n) => FREE ? `🪙 ${n}` : ludoMoney(n); // free tables use play coins, never dollars
@@ -571,8 +571,8 @@
       const backs = Math.min(p.handCount, 5);
       const backsHtml = Array.from({ length: backs }).map(() => '<div class="card-back"></div>').join('');
       el.innerHTML = `
-        <div class="avatar" style="background:linear-gradient(135deg,#2ecc71,#178a4c);">${(p.name || '?')[0].toUpperCase()}</div>
-        <div class="oname">${p.connected ? (p.name || 'Player') : (p.name || 'Player') + ' (away)'}</div>
+        <div class="avatar" style="background:linear-gradient(135deg,#2ecc71,#178a4c);">${escHtml((p.name || '?')[0].toUpperCase())}</div>
+        <div class="oname">${escHtml(p.connected ? (p.name || 'Player') : (p.name || 'Player') + ' (away)')}</div>
         <div class="ocards">${backsHtml}</div>
         <div class="ocount">${p.handCount} card${p.handCount === 1 ? '' : 's'}</div>
         ${i === snapshot.currentPlayerIdx ? '<div class="oturn-label">Their turn</div>' : ''}
@@ -587,7 +587,7 @@
     const body = document.getElementById('pool-standings-body');
     body.innerHTML = snapshot.players.map((p, i) => `
       <div class="pool-row${p.eliminated ? ' eliminated' : ''}">
-        <span>${i === mySeatIdx ? 'You' : (p.name || 'Player')}</span>
+        <span>${i === mySeatIdx ? 'You' : escHtml(p.name || 'Player')}</span>
         <span>${p.cumulative} <span class="cap">/ ${snapshot.poolLimit}</span></span>
       </div>
     `).join('');
@@ -646,7 +646,7 @@
           const amount = Math.round(points[i] * snapshot.pointValue * 100) / 100;
           const amtText = isWinnerRow ? 'won' : amount > 0 ? `-${money(amount)}` : money(0);
           const amtClass = isWinnerRow || amount === 0 ? 'amt-pos' : 'amt-neg';
-          return `<div class="score-row"><span>${i === mySeatIdx ? 'You' : p.name}</span><span class="${amtClass}">${points[i]} pts · ${amtText}</span></div>`;
+          return `<div class="score-row"><span>${i === mySeatIdx ? 'You' : escHtml(p.name)}</span><span class="${amtClass}">${points[i]} pts · ${amtText}</span></div>`;
         }).join('');
         document.getElementById('declare-card-content').innerHTML = `
           <div class="tile-icon trophy-bounce" style="width:56px; height:56px; font-size:26px; margin:0 auto 12px; background:var(--yellow-soft);">${invalidBy !== -1 ? '❌' : '🏆'}</div>
@@ -659,9 +659,9 @@
         const survivorIdx = snapshot.players.findIndex(p => !p.eliminated);
         const rows = snapshot.players.map((p, i) => {
           const isSurvivor = i === survivorIdx;
-          return `<div class="score-row"><span>${i === mySeatIdx ? 'You' : p.name} — ${p.cumulative} pts</span><span class="${isSurvivor ? 'amt-pos' : 'amt-neg'}">${isSurvivor ? 'won the pot' : `-${money(snapshot.entryFee)}`}</span></div>`;
+          return `<div class="score-row"><span>${i === mySeatIdx ? 'You' : escHtml(p.name)} — ${p.cumulative} pts</span><span class="${isSurvivor ? 'amt-pos' : 'amt-neg'}">${isSurvivor ? 'won the pot' : `-${money(snapshot.entryFee)}`}</span></div>`;
         }).join('');
-        const title = survivorIdx === mySeatIdx ? '🏆 You win the pool!' : `🏆 ${snapshot.players[survivorIdx].name} wins the pool!`;
+        const title = survivorIdx === mySeatIdx ? '🏆 You win the pool!' : `🏆 ${escHtml(snapshot.players[survivorIdx].name)} wins the pool!`;
         document.getElementById('declare-card-content').innerHTML = `
           <div class="tile-icon trophy-bounce" style="width:56px; height:56px; font-size:26px; margin:0 auto 12px; background:var(--yellow-soft);">🏆</div>
           <h1 style="font-size:19px; margin:0;">${title}</h1>
@@ -678,7 +678,7 @@
     // hand automatically after a short pause, so this is display-only (no
     // "Next Hand" button to click, unlike the practice table).
     const rows = snapshot.players.map((p, i) => `
-      <div class="score-row"><span>${i === mySeatIdx ? 'You' : p.name}${p.eliminated ? ' <span style="color:var(--red); font-weight:800;">OUT</span>' : ''}</span><span>${points[i] || 0} pts this hand · ${p.cumulative}/${snapshot.poolLimit} total</span></div>
+      <div class="score-row"><span>${i === mySeatIdx ? 'You' : escHtml(p.name)}${p.eliminated ? ' <span style="color:var(--red); font-weight:800;">OUT</span>' : ''}</span><span>${points[i] || 0} pts this hand · ${p.cumulative}/${snapshot.poolLimit} total</span></div>
     `).join('');
     document.getElementById('declare-card-content').innerHTML = `
       <div class="tile-icon trophy-bounce" style="width:56px; height:56px; font-size:26px; margin:0 auto 12px; background:var(--yellow-soft);">${invalidBy !== -1 ? '❌' : '🏆'}</div>

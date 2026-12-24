@@ -13,6 +13,7 @@ import {
 } from '../rules';
 import { getSupabase, authorizeJoin, holdFunds, releaseFunds, settleWallet, getPlatformSettings, recordDiceCounts, recordMatchRolls, Hold } from '../supabase';
 import { newRoomCode } from '../roomCode';
+import { testOverride, sanitizeName } from '../roomOptions';
 import { BOT_NAMES, chooseBotToken } from '../bot';
 
 interface JoinOptions {
@@ -98,18 +99,20 @@ export class LudoRoom extends Room<LudoState> {
   private botPickDelayMs = 1200;
 
   onCreate(options: CreateOptions) {
-    this.rollTimeoutMs = options.rollTimeoutMs ?? 15000;
-    this.selectTimeoutMs = options.selectTimeoutMs ?? 15000;
-    this.reconnectGraceSeconds = options.reconnectGraceSeconds ?? 180;
-    this.preStartGraceSeconds = options.preStartGraceSeconds ?? 600;
-    this.turnPassDelayMs = options.turnPassDelayMs ?? 1200;
+    // Test-only timing overrides; ignored in production (see roomOptions.ts).
+    this.rollTimeoutMs = testOverride(options.rollTimeoutMs, 15000);
+    this.selectTimeoutMs = testOverride(options.selectTimeoutMs, 15000);
+    this.reconnectGraceSeconds = testOverride(options.reconnectGraceSeconds, 180);
+    this.preStartGraceSeconds = testOverride(options.preStartGraceSeconds, 600);
+    this.turnPassDelayMs = testOverride(options.turnPassDelayMs, 1200);
 
     const playerCount = COLORS_BY_PLAYER_COUNT[options.playerCount!] ? options.playerCount! : 4;
     this.maxClients = playerCount;
     // Private table (created via the lobby's "Create Room"): a short shareable
     // code as the roomId, and hidden from automatic matchmaking so joinOrCreate
     // never drops strangers into it — friends join it by code (joinById) only.
-    if (options.botDelayMs !== undefined) { this.botRollDelayMs = options.botDelayMs; this.botPickDelayMs = options.botDelayMs; }
+    const botDelayMs = testOverride<number | undefined>(options.botDelayMs, undefined);
+    if (botDelayMs !== undefined) { this.botRollDelayMs = botDelayMs; this.botPickDelayMs = botDelayMs; }
     if (options.bots) {
       // Bot tables are free, unrecorded and invite-only (nobody else may be seated).
       options.private = true;
@@ -200,7 +203,7 @@ export class LudoRoom extends Room<LudoState> {
       return;
     }
     slot.sessionId = client.sessionId;
-    slot.name = (options.name || `Player ${this.state.players.indexOf(slot) + 1}`).slice(0, 24);
+    slot.name = sanitizeName(options.name, `Player ${this.state.players.indexOf(slot) + 1}`);
     slot.connected = true;
     if (verifiedUserId) this.sessionUserIds[client.sessionId] = verifiedUserId;
 

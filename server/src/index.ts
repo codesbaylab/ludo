@@ -7,7 +7,7 @@ import { LudoRoom } from './rooms/LudoRoom';
 import { RummyRoom } from './rooms/RummyRoom';
 import { getSupabase, releaseAllHolds } from './supabase';
 import { getOrCreateDepositAddress } from './crypto/depositAddress';
-import { cryptoDepositsEnabled } from './crypto/bsc';
+import { cryptoDepositsEnabled, seedAvailable } from './crypto/bsc';
 import { getWatcherStatus } from './crypto/depositWatcher';
 import { startDepositWatcher } from './crypto/depositWatcher';
 
@@ -122,7 +122,12 @@ gameServer.listen(port).then(async () => {
   console.log(`Ludo server listening on ws://localhost:${port}`);
 });
 
-// No-ops with a warning if BSC_MASTER_SEED/Supabase aren't configured —
+if (process.env.NODE_ENV === 'production' && seedAvailable()) {
+  // The live server only needs BSC_MASTER_XPUB. A seed here means anyone who reads this server's env can spend every deposit.
+  console.warn('[crypto] WARNING: a master SEED is set on this server. Set BSC_MASTER_XPUB instead and remove the seed (see server/README.md).');
+}
+
+// No-ops with a warning if BSC_MASTER_XPUB/Supabase aren't configured —
 // same pattern as getSupabase() — so local dev without crypto env vars set
 // still runs the game normally.
 startDepositWatcher();

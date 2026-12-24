@@ -605,7 +605,7 @@
   // relevant for real-player tables (practice vs. computer needs no server at all). Polls
   // forever in the background once cash mode is first selected, same
   // reasoning as lobby.html: re-greys the button if the server drops again.
-  const SERVER_URL = new URLSearchParams(location.search).get('server') || window.LUDO_CONFIG.SERVER_URL;
+  const SERVER_URL = window.LUDO_CONFIG.serverUrl();
   const HEALTH_URL = SERVER_URL.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:') + '/health';
   let serverOnline = false;
 
