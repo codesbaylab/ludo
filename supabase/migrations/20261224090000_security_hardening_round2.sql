@@ -1,5 +1,5 @@
 -- Security hardening, round 2 (deep audits, Dec 24, 2026). Apply AFTER 20261224060000 and BEFORE deploying the
--- server from branch security/fix-highs (the new server calls settle_match). NOT applied to the live project yet.
+-- server from branch security/fix-highs (the new server calls settle_match). Applied to the live project on Dec 24, 2026.
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- 1. Atomic, conserving match settlement (critical: payout race).

@@ -8,7 +8,7 @@
 --    updates any other column from the browser). Defence in depth on top of the trigger.
 -- 3. request_withdrawal now refuses banned accounts (it only checked withdrawals_frozen).
 --
--- NOT applied to the live project yet. Apply after review.
+-- Applied to the live project on Dec 24, 2026.
 
 create or replace function public.prevent_is_admin_self_update()
  returns trigger
