@@ -141,7 +141,7 @@
   .hand-hint { grid-area: hint; margin-bottom:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .hand-row { grid-area: cards; }
   .action-bar { grid-area: actions; display:flex; gap:6px; margin-top:0; }
-  .action-bar .btn { flex:none; width:auto; padding:7px 14px; font-size:12px; }
+  .action-bar .btn { flex:none; width:auto; padding:7px 11px; font-size:12px; }
   .hand-row .pcard { --cw: clamp(44px, calc((100vw - 70px) / 6.4), 56px); width: var(--cw); height: calc(var(--cw) * 1.39); }
   .hand-row .pcard .corner { font-size: 12px; }
   .hand-row .pcard .pip { font-size: 23px; }
@@ -644,7 +644,9 @@
     const winnerIdx = snapshot.lastHandWinnerIdx;
     const headline = invalidBy !== -1
       ? (invalidBy === mySeatIdx ? `❌ Invalid declare — you take the ${RummyRules.MAX_PENALTY}-point penalty.` : `❌ ${snapshot.players[invalidBy]?.name ?? 'A player'} declared invalidly and takes the ${RummyRules.MAX_PENALTY}-point penalty.`)
-      : (winnerIdx === mySeatIdx ? '🏆 You declare — you win this hand!' : `🏆 ${snapshot.players[winnerIdx]?.name ?? 'Your opponent'} declares and wins this hand.`);
+      : snapshot.lastHandLastStanding
+        ? (winnerIdx === mySeatIdx ? '🏆 You win this hand — everyone else dropped or left.' : `🏆 ${snapshot.players[winnerIdx]?.name ?? 'Your opponent'} wins this hand — everyone else dropped or left.`)
+        : (winnerIdx === mySeatIdx ? '🏆 You declare — you win this hand!' : `🏆 ${snapshot.players[winnerIdx]?.name ?? 'Your opponent'} declares and wins this hand.`);
 
     if (snapshot.matchOver) {
       ludoClearSeat('rummySeat');

@@ -66,6 +66,8 @@ export class RummyState extends Schema {
   // -1 for "not applicable yet" / no invalid declare.
   @type('number') lastHandWinnerIdx: number = -1;
   @type('number') lastHandInvalidDeclareBy: number = -1;
+  // True when the last hand was won because everyone else dropped or left (no declare).
+  @type('boolean') lastHandLastStanding: boolean = false;
   @type(['number']) lastHandPoints = new ArraySchema<number>();
 
   // Same countdown-sync pattern as LudoState: bumped every time a fresh

@@ -382,7 +382,7 @@ export class RummyRoom extends Room<RummyState> {
     }
     const left = this.state.players.map((_, i) => i).filter((i) => this.inHand(i));
     if (left.length === 1) {
-      this.finishHand({ winnerIdx: left[0]! });
+      this.finishHand({ winnerIdx: left[0]!, lastStanding: true });
       return;
     }
     if (left.length === 0) {
@@ -440,6 +440,7 @@ export class RummyRoom extends Room<RummyState> {
     this.syncDeckCounts();
     this.state.lastHandWinnerIdx = -1;
     this.state.lastHandInvalidDeclareBy = -1;
+    this.state.lastHandLastStanding = false;
     this.state.lastHandPoints = new ArraySchema<number>();
 
     this.state.players.forEach((p, i) => {
@@ -568,7 +569,7 @@ export class RummyRoom extends Room<RummyState> {
     }
   }
 
-  private finishHand(result: { winnerIdx?: number; invalidDeclareBy?: number }) {
+  private finishHand(result: { winnerIdx?: number; invalidDeclareBy?: number; lastStanding?: boolean }) {
     this.clearTimers();
     const playerCount = this.state.players.length;
     const points: number[] = new Array(playerCount).fill(0);
@@ -588,8 +589,9 @@ export class RummyRoom extends Room<RummyState> {
         points[i] = p.dropped ? this.dropPts[i] ?? 0 : Engine.computeBestGrouping(this.hands[i]!, this.state.wildRank).deadwood;
       }
       this.state.lastHandWinnerIdx = winnerIdx;
+      this.state.lastHandLastStanding = !!result.lastStanding;
       const who = this.state.players[winnerIdx]!.name;
-      this.state.statusMessage = `${who} declares and wins this hand.`;
+      this.state.statusMessage = result.lastStanding ? `${who} wins this hand — everyone else is out of it.` : `${who} declares and wins this hand.`;
     }
 
     this.state.lastHandPoints = new ArraySchema<number>();
