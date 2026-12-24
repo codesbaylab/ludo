@@ -23,3 +23,29 @@ export function sanitizeName(raw: unknown, fallback: string): string {
     .slice(0, 24);
   return cleaned || fallback;
 }
+
+// ---- Simple per-IP rate limit (audit 2, finding 9) -------------------------------------------------------------
+// Every join costs a token check, a profile read and a hold call on the database, so a script must not be able to
+// hammer it. In-memory is enough for one server process. Behind Render's proxy the caller's IP is the LAST entry of
+// X-Forwarded-For (earlier entries can be typed by the client).
+const buckets = new Map<string, { count: number; resetAt: number }>();
+
+export function clientIp(req: { headers?: Record<string, string | string[] | undefined>; socket?: { remoteAddress?: string } } | undefined): string {
+  const xff = req?.headers?.['x-forwarded-for'];
+  const raw = Array.isArray(xff) ? xff[xff.length - 1] : xff;
+  const last = raw ? raw.split(',').map((s) => s.trim()).filter(Boolean).pop() : undefined;
+  return last || req?.socket?.remoteAddress || 'unknown';
+}
+
+/** true while `key` has made fewer than `limit` calls in the current `windowMs` window. */
+export function rateLimitOk(key: string, limit: number, windowMs = 60_000): boolean {
+  if (!allowTestOverrides() || process.env.RATE_LIMIT_IN_TESTS === '1') {
+    const now = Date.now();
+    const b = buckets.get(key);
+    if (!b || b.resetAt <= now) { buckets.set(key, { count: 1, resetAt: now + windowMs }); return true; }
+    b.count++;
+    if (buckets.size > 50_000) for (const [k, v] of buckets) if (v.resetAt <= now) buckets.delete(k);
+    return b.count <= limit;
+  }
+  return true; // simulation tests open many rooms from one IP
+}

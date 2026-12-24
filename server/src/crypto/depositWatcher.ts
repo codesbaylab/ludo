@@ -55,8 +55,16 @@ export async function scanRange(supabase: SupabaseClient, addrs: KnownAddress[],
       const owner = byAddress.get('0x' + log.topics[2].slice(26).toLowerCase());
       if (!owner) continue;
       const amountUsdt = Number(formatUnits(BigInt(log.data), USDT_DECIMALS));
-      if (!(amountUsdt >= MIN_DEPOSIT_USDT)) continue;
       const txHash = `${log.transactionHash}:${log.index}`;
+      if (!(amountUsdt >= MIN_DEPOSIT_USDT)) {
+        // Below the minimum: not credited automatically, but recorded so support can credit it by hand (audit 1 #11).
+        if (amountUsdt > 0) {
+          const { error: skipErr } = await supabase.from('crypto_skipped_transfers')
+            .upsert({ tx_hash: txHash, user_id: owner.userId, address: owner.address, amount_usdt: amountUsdt }, { onConflict: 'tx_hash', ignoreDuplicates: true });
+          if (skipErr) console.error(`[crypto-watcher] could not record small transfer ${txHash}:`, skipErr.message);
+        }
+        continue;
+      }
       // credit_crypto_deposit is idempotent on tx_hash, so re-seeing a transfer is a costless no-op.
       const { data, error } = await supabase.rpc('credit_crypto_deposit', {
         p_user_id: owner.userId,
@@ -90,14 +98,16 @@ async function tick(supabase: SupabaseClient): Promise<void> {
   const safe = latest - CONFIRMATIONS;
   const saved = await loadCursor(supabase);
   const cursor = saved ?? safe - FIRST_RUN_LOOKBACK;
-  const addrs = await loadKnownAddresses(supabase);
-  watcherStatus.addresses = addrs.length;
 
   let from = Math.max(cursor - OVERLAP_BLOCKS, 0) + 1;
   const stop = Math.min(safe, from + MAX_BLOCKS_PER_TICK);
   let done = cursor;
   while (from <= stop) {
     const to = Math.min(from + CHUNK_BLOCKS - 1, stop);
+    // Reload the address list for EVERY chunk (audit 2, finding 5): an address created during a long catch-up must
+    // still be matched in the chunks read after it, or its deposits would be skipped for good.
+    const addrs = await loadKnownAddresses(supabase);
+    watcherStatus.addresses = addrs.length;
     if (addrs.length) await scanRange(supabase, addrs, from, to);
     done = to;
     from = to + 1;
@@ -139,6 +149,9 @@ export function startDepositWatcher(): void {
   console.log(`[crypto-watcher] started (BSC USDT ${USDT_CONTRACT}, polling every ${POLL_INTERVAL_MS / 1000}s, ${CONFIRMATIONS} confirmations)`);
   run();
 }
+
+/** Test hook: run one polling tick against a fake database/provider. */
+export const __tickForTests = (supabase: SupabaseClient) => tick(supabase);
 
 export function stopDepositWatcher(): void {
   stopped = true;

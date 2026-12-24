@@ -8,8 +8,12 @@ import { RummyRoom } from './rooms/RummyRoom';
 import { getSupabase, releaseAllHolds } from './supabase';
 import { getOrCreateDepositAddress } from './crypto/depositAddress';
 import { cryptoDepositsEnabled, seedAvailable } from './crypto/bsc';
+import { clientIp, rateLimitOk } from './roomOptions';
 import { getWatcherStatus } from './crypto/depositWatcher';
 import { startDepositWatcher } from './crypto/depositWatcher';
+
+// Node 22 exits on an unhandled promise rejection; one stray rejection must not end every table on the server.
+process.on('unhandledRejection', (reason) => console.error('[server] unhandled rejection (ignored):', reason));
 
 const app = express();
 // Only the crypto routes below need CORS — the game itself is pure WebSocket (Colyseus), not HTTP.
@@ -24,6 +28,14 @@ app.use(
       : undefined
   )
 );
+if (process.env.NODE_ENV === 'production' && !allowedOrigins.length) {
+  console.warn('[cors] WARNING: ALLOWED_ORIGINS is not set, so any website can call the HTTP API. Set it to the site origin(s).');
+}
+app.disable('x-powered-by');
+app.use('/api', (req, res, next) => {
+  if (!rateLimitOk('api:' + clientIp(req), 60)) { res.status(429).json({ error: 'too many requests' }); return; }
+  next();
+});
 app.get('/health', (_req, res) => res.json({ ok: true }));
 
 // Verifies the caller's Supabase session from an Authorization: Bearer
@@ -45,6 +57,22 @@ async function requireUser(req: express.Request, res: express.Response): Promise
   return data.user.id;
 }
 
+// Mirrors public._admin_session_ok(): an admin with a verified 2-step factor (or every admin once the
+// admin_mfa_required flag is on) only counts in a session that passed the 2-step check (aal2).
+async function adminSessionOk(req: express.Request, userId: string): Promise<boolean> {
+  const supabase = getSupabase();
+  if (!supabase) return false;
+  const token = req.headers.authorization?.replace(/^Bearer\s+/i, '') ?? '';
+  let aal = 'aal1';
+  try { aal = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')).aal ?? 'aal1'; } catch { /* token already verified by getUser */ }
+  if (aal === 'aal2') return true;
+  const { data: factors } = await supabase.auth.admin.mfa.listFactors({ userId });
+  const hasVerified = (factors?.factors ?? []).some((f: any) => f.status === 'verified');
+  const { data: settings } = await supabase.from('app_settings').select('flags').eq('id', true).single();
+  const required = (settings?.flags as Record<string, unknown> | null)?.admin_mfa_required === true;
+  return !hasVerified && !required;
+}
+
 const bootedAt = Date.now();
 
 // Live server facts for the admin System page. Admin-only: verified with the caller's Supabase token.
@@ -55,6 +83,7 @@ app.get('/api/admin/status', async (req, res) => {
   if (!supabase) { res.status(503).json({ error: 'database not configured' }); return; }
   const { data: me } = await supabase.from('profiles').select('is_admin').eq('id', userId).single();
   if (!me?.is_admin) { res.status(403).json({ error: 'admins only' }); return; }
+  if (!(await adminSessionOk(req, userId))) { res.status(403).json({ error: '2-step login required' }); return; }
   try {
     const listings = await matchMaker.query({});
     let players = 0;

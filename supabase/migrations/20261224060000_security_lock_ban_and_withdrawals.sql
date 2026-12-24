@@ -67,3 +67,5 @@ begin
   perform public.ledger_post(auth.uid(), 'withdrawal_request', -p_amount, 'withdrawal', v_row.id::text, auth.uid(), null);
   return v_row;
 end; $function$;
+revoke all on function public.request_withdrawal(numeric, text) from public, anon;
+grant execute on function public.request_withdrawal(numeric, text) to authenticated;

@@ -1,0 +1,47 @@
+--- 1. a player cannot call settle_match
+ERROR:  permission denied for function settle_match
+--- 2. valid settlement (bob wins 8, cat loses 10)
+ 
+ balances: 00000000-0000-0000-0000-00000000000b=28.00/held 0.00, 00000000-0000-0000-0000-00000000000c=10.00/held 0.00
+--- 3. same match again is refused
+ERROR:  settle_match: match m1 already settled
+--- 4. payouts bigger than losses are refused
+ERROR:  settle_match: payouts exceed losses by 2.00
+--- 5. a loss larger than the hold is refused
+ERROR:  settle_match: loss -6.00 exceeds hold 5.00 for 00000000-0000-0000-0000-00000000000c
+--- 6. a hold that was already released is refused (the race)
+ERROR:  settle_match: hold for 00000000-0000-0000-0000-00000000000c is gone (held 0, expected 10.00)
+ balances unchanged after refusals: 28.00, 10.00
+--- 7. withdrawal to one of our deposit addresses is refused; to a normal address works
+ERROR:  that address is a Table Kings deposit address; use your own wallet address
+ pending
+--- 8. payout tx hash rules
+ERROR:  permission denied for function _apply_withdrawal_paid
+ERROR:  tx hash must be a 0x… BSC transaction hash (66 characters)
+ 
+ withdrawal status: paid 0x1111111111111111111111111111111111111111111111111111111111111111
+--- 9. admin 2-step login
+ no factor, flag off, aal1 -> admin? true
+ factor, aal1 -> admin? false, role none
+ERROR:  not authorized
+ factor, aal2 -> admin? true
+ 
+ no factor but flag on, aal1 -> admin? false
+ player looking up admin -> true
+--- 10. match history only for players
+ bob sees matches: 1
+ bob sees match rows: 2
+ cat sees matches: 2
+--- 11. browsers cannot write tables
+ERROR:  permission denied for table wallets
+ERROR:  permission denied for table wallets
+ display name now: bobby
+--- 12. secure ids
+ player id: E434ZDGJ, referral: 6BFC9E5
+--- 13. display names are cleaned
+ name now: img src=x onerror=alert(1)yyyyyyyyyyyyyy (len 40)
+ inserted name: script
+--- 14. bans: a player cannot unban themselves, and a banned player cannot withdraw
+ERROR:  permission denied for table profiles
+ still banned: true
+ERROR:  account banned

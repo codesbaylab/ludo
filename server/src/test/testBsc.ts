@@ -23,11 +23,16 @@ async function main() {
   provider.getLogs = async (f: any) => { seenTopics = f; return [mk(a1, '5', '0xaaa', 3), mk(a1, '0.5', '0xbbb', 4), mk('0x' + '22'.repeat(20), '9', '0xccc', 5)]; };
 
   const credits: any[] = [];
-  const fakeDb: any = { rpc: async (_n: string, p: any) => { credits.push(p); return { data: [{ credited: true }], error: null }; } };
+  const skipped: any[] = [];
+  const fakeDb: any = {
+    rpc: async (_n: string, p: any) => { credits.push(p); return { data: [{ credited: true }], error: null }; },
+    from: (t: string) => ({ upsert: async (row: any) => { if (t === 'crypto_skipped_transfers') skipped.push(row); return { error: null }; } }),
+  };
   const n = await scanRange(fakeDb, [{ userId: 'u1', address: a1 }, { userId: 'u2', address: a2 }], 100, 200);
   assert(n === 1 && credits.length === 1, 'credits only the real deposit (dust and strangers ignored)');
   assert(credits[0].p_user_id === 'u1' && credits[0].p_amount_usdt === 5 && credits[0].p_tx_hash === '0xaaa:3' && credits[0].p_asset === 'USDT', 'credit has the right user, amount and unique tx id');
   assert(seenTopics.address === bsc.USDT_CONTRACT, 'only the USDT contract is queried');
+  assert(skipped.length === 1 && skipped[0].amount_usdt === 0.5 && skipped[0].user_id === 'u1', 'a below-minimum transfer is recorded for manual credit, not lost');
   console.log('PASS BSC checks');
 }
 main().catch((e) => { console.error(e); process.exit(1); });

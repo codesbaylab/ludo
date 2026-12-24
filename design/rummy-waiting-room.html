@@ -7,10 +7,10 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Nunito:wght@400;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script src="vendor/supabase-js.js"></script>
 <script src="config.js"></script>
 <script src="supabase-client.js"></script>
-<script src="https://unpkg.com/colyseus.js@0.15.20/dist/colyseus.js"></script>
+<script src="vendor/colyseus.js"></script>
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#0f6b47">
 <link rel="icon" href="icons/icon-192.png">
@@ -76,7 +76,7 @@
   const qp = new URLSearchParams(location.search);
   // Private tables: ?room=create makes one (host), ?code=ABC123 joins one (guest — the
   // table's mode/size/stakes then come from the room itself, not this URL).
-  const joinCode = (qp.get('code') || '').trim().toUpperCase();
+  const joinCode = (qp.get('code') || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12); // room codes are letters/digits only; anything else could be markup
   const createPrivate = qp.get('room') === 'create';
   const isPrivate = !!joinCode || createPrivate;
   // Free table (?free=1): real players, play coins, no Pro gate and no money moves.
@@ -176,7 +176,7 @@
           const gone = /not found/i.test(err.message);
           document.getElementById('players-title').textContent = gone ? 'Table not found' : 'Table is full';
           document.getElementById('start-hint').innerHTML = gone
-            ? `No table with code <b>${joinCode}</b> — check the code, or the game may have already ended. <a href="rummy-lobby.html">Back to Rummy lobby</a>`
+            ? `No table with code <b>${escHtml(joinCode)}</b> — check the code, or the game may have already ended. <a href="rummy-lobby.html">Back to Rummy lobby</a>`
             : 'That table is already full or has started. <a href="rummy-lobby.html">Back to Rummy lobby</a>';
           return;
         }
@@ -188,6 +188,12 @@
         if (err && (err.code === 4503 || err.code === 4504)) {
           document.getElementById('players-title').textContent = err.code === 4503 ? 'Down for maintenance' : 'Cash tables are paused';
           document.getElementById('start-hint').innerHTML = (err.code === 4503 ? 'The game is briefly down for maintenance. Please try again soon.' : 'Cash tables are paused right now. Free tables are still open.') + ' <a href="rummy-lobby.html">Back to Rummy lobby</a>';
+          return;
+        }
+        const FINAL = { 4401: 'Please log in again to join this table.', 4409: 'You are already seated at this table in another tab or device.', 4410: 'This table has already started. Pick another table.', 4429: 'Too many attempts. Wait a minute and try again.' };
+        if (err && FINAL[err.code]) {
+          document.getElementById('players-title').textContent = 'Can\'t join';
+          document.getElementById('start-hint').textContent = FINAL[err.code];
           return;
         }
         if (err && err.code === 4403) {

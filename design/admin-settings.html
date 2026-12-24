@@ -8,7 +8,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Nunito:wght@400;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 <link rel="stylesheet" href="admin.css">
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script src="vendor/supabase-js.js"></script>
 <script src="ui-dialog.js"></script>
 <script src="config.js"></script>
 <script src="supabase-client.js"></script>
@@ -161,12 +161,13 @@ AD.boot({
     loadRopts();
 
     // ----- switches -----
-    const FLAGS = [['maintenance', '🛠️', 'Maintenance mode', 'Blocks everyone from joining any table. Players already in a game finish it.', true], ['cash_tables', '💵', 'Cash tables', 'Turn off to allow only free tables.', false], ['transfers', '🔁', 'Player transfers', 'Send-to-player in the wallet.', false], ['withdrawals', '⬆️', 'Withdrawals', 'Players can request payouts.', false], ['deposits', '⬇️', 'Deposits', 'Players can fetch a deposit address.', false], ['referrals', '🎁', 'Referral commissions', 'Pay level commissions on Pro purchases.', false]];
+    const FLAGS = [['maintenance', '🛠️', 'Maintenance mode', 'Blocks everyone from joining any table. Players already in a game finish it.', true], ['cash_tables', '💵', 'Cash tables', 'Turn off to allow only free tables.', false], ['transfers', '🔁', 'Player transfers', 'Send-to-player in the wallet.', false], ['withdrawals', '⬆️', 'Withdrawals', 'Players can request payouts.', false], ['deposits', '⬇️', 'Deposits', 'Players can fetch a deposit address.', false], ['referrals', '🎁', 'Referral commissions', 'Pay level commissions on Pro purchases.', false], ['admin_mfa_required', '🔐', 'Admins need 2-step login', 'Every admin must pass 2-step login before any admin page or action works. Set yours up first (admin-mfa.html).', true]];
+    const OFF_BY_DEFAULT = ['maintenance', 'admin_mfa_required'];
     function renderSwitches() {
       const f = S.flags || {};
-      document.getElementById('flags').innerHTML = FLAGS.map(function (x) { const on = x[0] === 'maintenance' ? f.maintenance === true : f[x[0]] !== false; return '<div class="field-row"><span>' + x[1] + ' ' + x[2] + '<small>' + x[3] + '</small></span><div class="switch ' + (on ? 'on' : '') + '" data-flag="' + x[0] + '"' + (isSuper ? '' : ' style="opacity:.5;pointer-events:none"') + '></div></div>'; }).join('');
+      document.getElementById('flags').innerHTML = FLAGS.map(function (x) { const on = OFF_BY_DEFAULT.includes(x[0]) ? f[x[0]] === true : f[x[0]] !== false; return '<div class="field-row"><span>' + x[1] + ' ' + x[2] + '<small>' + x[3] + '</small></span><div class="switch ' + (on ? 'on' : '') + '" data-flag="' + x[0] + '"' + (isSuper ? '' : ' style="opacity:.5;pointer-events:none"') + '></div></div>'; }).join('');
       document.querySelectorAll('[data-flag]').forEach(function (sw) { sw.addEventListener('click', function () { AD.run(async function () {
-        const k = sw.dataset.flag; const wasOn = k === 'maintenance' ? f.maintenance === true : f[k] !== false; const meta = FLAGS.find(function (x) { return x[0] === k; });
+        const k = sw.dataset.flag; const wasOn = OFF_BY_DEFAULT.includes(k) ? f[k] === true : f[k] !== false; const meta = FLAGS.find(function (x) { return x[0] === k; });
         const turningBad = k === 'maintenance' ? !wasOn : wasOn;
         if (turningBad && !(await ludoConfirm({ tone: 'warn', icon: meta[1], title: (k === 'maintenance' ? 'Turn on ' : 'Turn off ') + meta[2].toLowerCase() + '?', message: meta[3], confirmText: 'Yes, do it', cancelText: 'Cancel' }))) return;
         const o = {}; o[k] = !wasOn; await patch({ flags: o });

@@ -48,9 +48,10 @@ function logLine(entry: Record<string, unknown>) {
   fs.appendFileSync('sweep-log.jsonl', JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n');
 }
 
-async function usdtBalance(address: string): Promise<number> {
-  const raw: bigint = await new Contract(USDT_CONTRACT, ERC20, getProvider()).balanceOf(address);
-  return Number(formatUnits(raw, USDT_DECIMALS));
+// Raw token units (bigint). Never round-trip amounts through floating point: "1e-7" or a rounded-up value would make
+// the transfer fail or try to send more than the address holds (audit 1 #9).
+async function usdtRaw(address: string): Promise<bigint> {
+  return new Contract(USDT_CONTRACT, ERC20, getProvider()).balanceOf(address);
 }
 
 async function listIndexes(): Promise<number[]> {
@@ -63,14 +64,14 @@ async function listIndexes(): Promise<number[]> {
   return (data ?? []).map((r: any) => Number(r.derivation_index)).filter((n) => n >= 1).sort((a, b) => a - b);
 }
 
-interface Source { index: number; address: string; usdt: number }
+interface Source { index: number; address: string; raw: bigint }
 
 async function main() {
   if (!seedAvailable()) throw new Error('BSC_MASTER_SEED is not set in this terminal.');
   const toRaw = arg('to') ?? '';
   if (!isBscAddress(toRaw)) throw new Error('Pass --to <a valid 0x BSC address> - the wallet that receives everything.');
   const to = checksum(toRaw);
-  const min = Number(arg('min') ?? 1); // ignore addresses holding less than this many USDT
+  const min = parseUnits(String(arg('min') ?? '1'), USDT_DECIMALS); // ignore addresses holding less than this many USDT
   const execute = has('execute');
   const provider = getProvider();
   const gas = deriveWallet(0).connect(provider);
@@ -82,29 +83,29 @@ async function main() {
   for (const index of indexes) {
     const address = deriveWallet(index).address;
     if (address === to) throw new Error(`Destination is itself deposit address #${index} - pick a different wallet.`);
-    const usdt = await usdtBalance(address);
-    if (usdt >= min) sources.push({ index, address, usdt });
+    const raw = await usdtRaw(address);
+    if (raw >= min) sources.push({ index, address, raw });
     await new Promise((r) => setTimeout(r, 150)); // stay under public node rate limits
   }
 
-  if (sources.length === 0) { console.log(`Nothing to sweep (no address holds ${min}+ USDT).`); return; }
-  const total = sources.reduce((s, x) => s + x.usdt, 0);
-  console.table(sources.map((s) => ({ index: s.index, address: s.address, usdt: s.usdt })));
+  if (sources.length === 0) { console.log(`Nothing to sweep (no address holds ${formatUnits(min, USDT_DECIMALS)}+ USDT).`); return; }
+  const total = sources.reduce((s, x) => s + x.raw, 0n);
+  console.table(sources.map((s) => ({ index: s.index, address: s.address, usdt: formatUnits(s.raw, USDT_DECIMALS) })));
   const gasPrice = (await provider.getFeeData()).gasPrice ?? parseUnits('3', 'gwei');
   const perSweep = gasPrice * TRANSFER_GAS * 13n / 10n;
   const gasBal = await provider.getBalance(gas.address);
   const needed = perSweep * BigInt(sources.length);
-  console.log(`Total: ${total} USDT in ${sources.length} address(es). Gas wallet BNB: ${formatEther(gasBal)} (about ${formatEther(needed)} needed)${gasBal < needed ? '  (!) may not be enough' : ''}\n`);
+  console.log(`Total: ${formatUnits(total, USDT_DECIMALS)} USDT in ${sources.length} address(es). Gas wallet BNB: ${formatEther(gasBal)} (about ${formatEther(needed)} needed)${gasBal < needed ? '  (!) may not be enough' : ''}\n`);
 
   if (!execute) { console.log('DRY RUN - nothing was sent. Add --execute to really sweep.'); return; }
   if ((await ask('Type SWEEP to send these funds to the destination: ')) !== 'SWEEP') { console.log('Cancelled.'); return; }
 
-  let moved = 0;
+  let moved = 0n;
   for (const s of sources) {
     try {
       const owner = deriveWallet(s.index).connect(provider);
-      const fresh = await usdtBalance(s.address); // re-read right before sending
-      if (fresh < min) { console.log(`#${s.index}: balance changed (${fresh}), skipped`); continue; }
+      const fresh = await usdtRaw(s.address); // re-read right before sending
+      if (fresh < min) { console.log(`#${s.index}: balance changed (${formatUnits(fresh, USDT_DECIMALS)}), skipped`); continue; }
       const price = (await provider.getFeeData()).gasPrice ?? gasPrice;
       const need = price * TRANSFER_GAS * 13n / 10n;
       const have = await provider.getBalance(s.address);
@@ -113,18 +114,18 @@ async function main() {
         await top.wait();
         logLine({ step: 'gas-topup', index: s.index, to: s.address, bnb: formatEther(need - have), tx: top.hash });
       }
-      const amount = parseUnits(String(fresh), USDT_DECIMALS);
-      const tx = await new Contract(USDT_CONTRACT, ERC20, owner).transfer(to, amount, { gasLimit: TRANSFER_GAS });
-      await tx.wait();
+      const tx = await new Contract(USDT_CONTRACT, ERC20, owner).transfer(to, fresh, { gasLimit: TRANSFER_GAS });
+      const receipt = await tx.wait();
+      if (!receipt || receipt.status !== 1) throw new Error(`transfer reverted (tx ${tx.hash})`);
       moved += fresh;
-      console.log(`#${s.index}: moved ${fresh} USDT  (tx ${tx.hash})`);
-      logLine({ step: 'sweep', index: s.index, from: s.address, to, amount: fresh, tx: tx.hash });
+      console.log(`#${s.index}: moved ${formatUnits(fresh, USDT_DECIMALS)} USDT  (tx ${tx.hash})`);
+      logLine({ step: 'sweep', index: s.index, from: s.address, to, amount: formatUnits(fresh, USDT_DECIMALS), tx: tx.hash });
     } catch (err) {
       console.error(`#${s.index} ${s.address}: FAILED - ${(err as Error).message}`);
       logLine({ step: 'error', index: s.index, address: s.address, error: (err as Error).message });
     }
   }
-  console.log(`\nDone. Moved ${moved} USDT. Log: sweep-log.jsonl`);
+  console.log(`\nDone. Moved ${formatUnits(moved, USDT_DECIMALS)} USDT. Log: sweep-log.jsonl`);
 }
 
 if (require.main === module) {

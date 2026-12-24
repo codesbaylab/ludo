@@ -1,12 +1,12 @@
-import { Room, Client, ServerError } from 'colyseus';
+import { Room, Client, ServerError, Deferred } from 'colyseus';
 import { r2, floor2 } from '../money';
 import { registerChat } from '../chat';
 import { ArraySchema } from '@colyseus/schema';
 import { RummyState, RummyPlayerState, CardState } from './schema/RummyState';
 import * as Engine from '../rummy/engine';
-import { getSupabase, authorizeJoin, holdFunds, releaseFunds, settleWallet, getPlatformSettings, Hold } from '../supabase';
+import { getSupabase, authorizeJoin, holdFunds, releaseFunds, settleMatch, getPlatformSettings, Hold } from '../supabase';
 import { newRoomCode } from '../roomCode';
-import { testOverride, sanitizeName } from '../roomOptions';
+import { testOverride, sanitizeName, clientIp, rateLimitOk } from '../roomOptions';
 
 interface JoinOptions {
   name?: string;
@@ -142,6 +142,18 @@ export class RummyRoom extends Room<RummyState> {
     this.onMessage('declare', (client, message) => this.handleDeclare(client, message));
   }
 
+  /** Backstop: a bad message must never take the whole server (and every table on it) down. Colyseus routes any
+   *  exception thrown by a handler or a room hook here instead of letting it crash the process. */
+  onUncaughtException(err: Error, methodName: string) {
+    console.error(`[${this.roomName}] ${methodName} threw (room ${this.roomId}); ignored:`, err?.message ?? err);
+  }
+
+  /** Per-IP join limit, checked before any database work. */
+  onAuth(_client: Client, _options: unknown, request?: any) {
+    if (!rateLimitOk('join:' + clientIp(request), 30)) throw new ServerError(4429, 'too_many_joins');
+    return true;
+  }
+
   async onJoin(client: Client, options: JoinOptions = {}) {
     // Same real-money ban check as LudoRoom.onJoin, checked before reserving
     // a slot so a banned user can never occupy a seat even briefly.
@@ -160,6 +172,36 @@ export class RummyRoom extends Room<RummyState> {
       throw new ServerError(check.reason === 'pro_required' ? 4403 : 4401, check.reason);
     }
     const verifiedUserId = check.userId;
+    // One seat per account per table (audit 2, finding 7). A pre-game seat of the same account that is only waiting for a
+    // reconnect is handed over (its reconnect is cancelled and its hold released) so a player whose reconnect failed
+    // isn't locked out; a connected seat means a second tab or a shared token, which is refused.
+    // Two joins with the same account at the same moment: the second waits for nothing and is refused here, before
+    // either reaches an await (the seat map below is only written after the hold is placed).
+    if (verifiedUserId && this.joiningUsers.has(verifiedUserId)) throw new ServerError(4409, 'already_seated');
+    if (verifiedUserId) this.joiningUsers.add(verifiedUserId);
+    try {
+      await this.joinSeat(client, options, check, verifiedUserId);
+    } finally {
+      if (verifiedUserId) this.joiningUsers.delete(verifiedUserId);
+    }
+  }
+
+  private async joinSeat(client: Client, options: JoinOptions, check: { userId?: string; displayName?: string }, verifiedUserId: string | undefined) {
+    if (verifiedUserId) {
+      const oldSid = Object.keys(this.sessionUserIds).find((sid) => this.sessionUserIds[sid] === verifiedUserId);
+      if (oldSid) {
+        const oldSeat = this.state.players.find((p) => p.sessionId === oldSid);
+        const rec = this.pendingReconnects[oldSid];
+        if (!this.state.started && oldSeat && !oldSeat.connected && rec) {
+          rec.reject(new Error('replaced'));
+          await this.leaveDone[oldSid];
+        }
+        if (Object.values(this.sessionUserIds).includes(verifiedUserId)) throw new ServerError(4409, 'already_seated');
+      }
+    }
+    // A table that has started (or finished) takes no new players: a newcomer must never inherit a departed
+    // player's seat, cards or tokens (and the departed player must not escape their stake that way).
+    if (this.state.started || this.state.matchOver) throw new ServerError(4410, 'table_started');
 
     // Reserve the worst-case loss BEFORE touching any seat state (the await
     // would otherwise let two joins pick the same free slot): the entry fee for
@@ -184,7 +226,8 @@ export class RummyRoom extends Room<RummyState> {
     }
     const seatIdx = this.state.players.indexOf(slot);
     slot.sessionId = client.sessionId;
-    slot.name = sanitizeName(options.name, `Player ${seatIdx + 1}`);
+    // A verified player's name comes from their profile; the client's name is only used for anonymous free play.
+    slot.name = sanitizeName(check.displayName ?? options.name, `Player ${seatIdx + 1}`);
     slot.connected = true;
     if (verifiedUserId) this.sessionUserIds[client.sessionId] = verifiedUserId;
 
@@ -198,12 +241,20 @@ export class RummyRoom extends Room<RummyState> {
   private startIfReady(): boolean {
     if (this.state.started || !this.state.players.every((p) => p.connected)) return false;
     this.state.started = true;
+    // Explicit lock: Colyseus would otherwise re-open the room to matchmaking as soon as a player leaves.
+    this.lock().catch(() => {});
     this.startedAt = Date.now();
     this.startNewHand();
     return true;
   }
 
   async onLeave(client: Client, consented: boolean) {
+    const done = this.handleLeave(client, consented);
+    this.leaveDone[client.sessionId] = done;
+    await done;
+  }
+
+  private async handleLeave(client: Client, consented: boolean) {
     const player = this.state.players.find((p) => p.sessionId === client.sessionId);
     if (!player) return;
     const seatIdx = this.state.players.indexOf(player);
@@ -217,7 +268,10 @@ export class RummyRoom extends Room<RummyState> {
       if (!consented) {
         this.heldSeats.add(client.sessionId);
         try {
-          await this.allowReconnection(client, this.preStartGraceSeconds);
+          const rec = this.allowReconnection(client, this.preStartGraceSeconds);
+          this.pendingReconnects[client.sessionId] = rec;
+          await rec;
+          delete this.pendingReconnects[client.sessionId];
           this.heldSeats.delete(client.sessionId);
           player.connected = true;
           if (!this.startIfReady()) {
@@ -225,11 +279,13 @@ export class RummyRoom extends Room<RummyState> {
             this.state.statusMessage = `Waiting for players… (${now}/${this.state.players.length})`;
           }
           return;
-        } catch { /* never came back */ }
+        } catch { /* never came back (or replaced by a fresh join from the same account) */ }
+        delete this.pendingReconnects[client.sessionId];
         this.heldSeats.delete(client.sessionId);
       }
       // Seat is empty again, so its reserved stake goes back to the player.
       await this.releaseHold(client.sessionId);
+      delete this.sessionUserIds[client.sessionId];
       return;
     }
 
@@ -349,7 +405,7 @@ export class RummyRoom extends Room<RummyState> {
     const playerIdx = this.state.players.findIndex((p) => p.sessionId === client.sessionId);
     if (playerIdx === -1 || this.state.matchOver) return;
     if (playerIdx !== this.state.currentPlayerIdx || this.state.phase !== 'draw') return;
-    this.applyDraw(playerIdx, message.source === 'discard' ? 'discard' : 'closed');
+    this.applyDraw(playerIdx, message?.source === 'discard' ? 'discard' : 'closed');
   }
 
   private applyDraw(playerIdx: number, source: 'closed' | 'discard') {
@@ -381,7 +437,7 @@ export class RummyRoom extends Room<RummyState> {
     const playerIdx = this.state.players.findIndex((p) => p.sessionId === client.sessionId);
     if (playerIdx === -1 || this.state.matchOver) return;
     if (playerIdx !== this.state.currentPlayerIdx || this.state.phase !== 'discard') return;
-    if (typeof message.cardId !== 'string') return;
+    if (typeof message?.cardId !== 'string') return;
     this.applyDiscard(playerIdx, message.cardId);
   }
 
@@ -409,7 +465,7 @@ export class RummyRoom extends Room<RummyState> {
     const playerIdx = this.state.players.findIndex((p) => p.sessionId === client.sessionId);
     if (playerIdx === -1 || this.state.matchOver) return;
     if (playerIdx !== this.state.currentPlayerIdx || this.state.phase !== 'discard') return;
-    if (typeof message.cardId !== 'string') return;
+    if (typeof message?.cardId !== 'string') return;
 
     const hand = this.hands[playerIdx]!;
     const idx = hand.findIndex((c) => c.id === message.cardId);
@@ -480,10 +536,10 @@ export class RummyRoom extends Room<RummyState> {
     this.state.matchOver = true;
     if (winnerIdx === undefined) {
       // Invalid declare: the declarer pays the flat penalty to the others (see persistPointsMatch).
-      this.persistPointsMatch(points, null).catch((err) => console.error('[rummy] persistPointsMatch failed:', err));
+      this.settling = this.persistPointsMatch(points, null).catch((err) => console.error('[rummy] persistPointsMatch failed:', err));
       return;
     }
-    this.persistPointsMatch(points, winnerIdx).catch((err) => console.error('[rummy] persistPointsMatch failed:', err));
+    this.settling = this.persistPointsMatch(points, winnerIdx).catch((err) => console.error('[rummy] persistPointsMatch failed:', err));
   }
 
   /** Pool mode folds this hand's points into each player's running total,
@@ -505,7 +561,7 @@ export class RummyRoom extends Room<RummyState> {
     if (Engine.isPoolOver(this.poolPlayersFromState())) {
       this.state.matchOver = true;
       const survivor = Engine.activePoolPlayers(this.poolPlayersFromState())[0]!;
-      this.persistPoolMatch(survivor.idx).catch((err) => console.error('[rummy] persistPoolMatch failed:', err));
+      this.settling = this.persistPoolMatch(survivor.idx).catch((err) => console.error('[rummy] persistPoolMatch failed:', err));
       return;
     }
 
@@ -578,15 +634,24 @@ export class RummyRoom extends Room<RummyState> {
 
   /** Anything still reserved when the room goes away (match never settled) is refunded. */
   async onDispose() {
+    if (this.settling) await this.settling; // never release holds while a settlement is still running (audit 2, finding 1)
     await Promise.all(Object.keys(this.holds).map((sid) => this.releaseHold(sid)));
   }
 
-  /** Apply one seat's result and release its reservation in a single statement. */
-  private async settleSeat(i: number, userId: string, delta: number, matchId: string) {
-    const sid = this.state.players[i]!.sessionId;
-    const reserved = this.holds[sid]?.amount ?? 0;
-    delete this.holds[sid];
-    await settleWallet(userId, delta, reserved, 'match_result', 'rummy_match', matchId);
+  private settling: Promise<void> | null = null;
+  private pendingReconnects: Record<string, Deferred<Client>> = {};
+  private leaveDone: Record<string, Promise<void>> = {};
+  private joiningUsers = new Set<string>();
+
+  /** Settle every seat in one atomic database call; holds are only forgotten once it succeeded. */
+  private async settleAll(userIds: string[], payouts: number[], matchId: string) {
+    const sids = this.state.players.map((p) => p.sessionId);
+    const rows = sids.map((sid, i) => ({ userId: userIds[i]!, delta: payouts[i]!, release: this.holds[sid]?.amount ?? 0 }));
+    if (await settleMatch(rows, 'rummy_match', matchId)) {
+      sids.forEach((sid) => delete this.holds[sid]);
+    } else {
+      await getSupabase()?.from('rummy_matches').update({ status: 'settle_failed' }).eq('id', matchId);
+    }
   }
 
   /** winnerIdx === null means an invalid declare: the declarer pays the
@@ -655,10 +720,8 @@ export class RummyRoom extends Room<RummyState> {
     const { error: playersErr } = await supabase.from('rummy_match_players').insert(rows);
     if (playersErr) console.error('[rummy] failed to insert rummy_match_players rows:', playersErr);
 
-    for (let i = 0; i < players.length; i++) {
-      // Even a 0 payout still has to release the seat's reservation.
-      await this.settleSeat(i, userIds[i]!, payouts[i]!, match.id);
-    }
+    // Even a 0 payout still has to release the seat's reservation.
+    await this.settleAll(userIds as string[], payouts, match.id);
   }
 
   private async persistPoolMatch(survivorIdx: number) {
@@ -715,8 +778,6 @@ export class RummyRoom extends Room<RummyState> {
     const { error: playersErr } = await supabase.from('rummy_match_players').insert(rows);
     if (playersErr) console.error('[rummy] failed to insert rummy_match_players rows:', playersErr);
 
-    for (let i = 0; i < players.length; i++) {
-      await this.settleSeat(i, userIds[i]!, payouts[i]!, match.id);
-    }
+    await this.settleAll(userIds as string[], payouts, match.id);
   }
 }

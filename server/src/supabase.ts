@@ -27,42 +27,37 @@ export function getSupabase(): SupabaseClient | null {
 }
 
 export type JoinCheck =
-  | { ok: true; userId?: string }
+  | { ok: true; userId?: string; displayName?: string }
   | { ok: false; reason: 'banned' | 'pro_required' | 'auth_required' };
 
 /**
- * Shared join gate for every room. `requirePro` is true for anything that
- * moves real money (Ludo tables with a stake, every Rummy cash table).
+ * Shared join gate for every room. `requirePro` is true for anything that moves real money (Ludo tables with a
+ * stake, every Rummy cash table).
  *
- * Real-money joins must present a Supabase access token, which is verified
- * here — a bare client-supplied `userId` is NOT trusted for them, since a
- * free user could otherwise claim a Pro user's id. Free play keeps accepting
- * the legacy unverified `userId` (it only labels the seat; no money moves).
- * With no service-role key configured (local dev/tests) nothing can be
- * checked, so this no-ops exactly like `persistResult` does.
+ * Identity comes ONLY from a verified Supabase access token. A client-sent `userId` is ignored everywhere (it used
+ * to label free-table seats, which let anyone write match history in another player's name). Without a token the
+ * player is anonymous: they can play free tables, and nothing is recorded for them. For a verified player the seat
+ * name comes from their profile, not from the client. With no service-role key configured (local dev/tests) nothing
+ * can be checked, so the client's userId is used as a test label only.
  */
 export async function authorizeJoin(
   options: { userId?: string; accessToken?: string },
   requirePro: boolean
 ): Promise<JoinCheck> {
   const supabase = getSupabase();
-  if (!supabase) return { ok: true, userId: options.userId };
+  if (!supabase) return { ok: true, userId: typeof options.userId === 'string' ? options.userId : undefined };
 
-  let userId = options.userId;
-  if (options.accessToken) {
-    const { data, error } = await supabase.auth.getUser(options.accessToken);
-    if (error || !data.user) return { ok: false, reason: 'auth_required' };
-    userId = data.user.id;
-  } else if (requirePro) {
-    return { ok: false, reason: 'auth_required' };
+  if (typeof options.accessToken !== 'string' || !options.accessToken) {
+    return requirePro ? { ok: false, reason: 'auth_required' } : { ok: true };
   }
+  const { data, error } = await supabase.auth.getUser(options.accessToken);
+  if (error || !data.user) return { ok: false, reason: 'auth_required' };
+  const userId = data.user.id;
 
-  if (userId) {
-    const { data } = await supabase.from('profiles').select('is_banned, is_pro').eq('id', userId).single();
-    if (data?.is_banned) return { ok: false, reason: 'banned' };
-    if (requirePro && !data?.is_pro) return { ok: false, reason: 'pro_required' };
-  }
-  return { ok: true, userId };
+  const { data: profile } = await supabase.from('profiles').select('is_banned, is_pro, display_name').eq('id', userId).single();
+  if (!profile || profile.is_banned) return { ok: false, reason: 'banned' };
+  if (requirePro && !profile.is_pro) return { ok: false, reason: 'pro_required' };
+  return { ok: true, userId, displayName: profile.display_name ?? undefined };
 }
 
 // ---- Stake holds ---------------------------------------------------------
@@ -96,12 +91,24 @@ export async function releaseFunds(userId: string, amount: number): Promise<void
   if (error) console.error(`[holds] failed to release ${amount} for ${userId}:`, error);
 }
 
-/** Apply a match result (`delta`) and release this match's hold atomically; the ledger records kind + ref. */
-export async function settleWallet(userId: string, delta: number, release: number, kind = 'match_result', refType: string | null = null, refId: string | null = null): Promise<void> {
+export interface SeatSettlement { userId: string; delta: number; release: number }
+
+/**
+ * Settle every seat of one match in ONE database transaction (settle_match): all wallets are locked together,
+ * each loss must be covered by that seat's hold, the deltas may not add up to more than zero (no money created),
+ * and the same match can never be settled twice. Returns false (and changes nothing) if any check fails.
+ */
+export async function settleMatch(rows: SeatSettlement[], refType: string, refId: string): Promise<boolean> {
   const supabase = getSupabase();
-  if (!supabase) return;
-  const { error } = await supabase.rpc('settle_wallet', { p_user_id: userId, p_delta: delta, p_release: release, p_kind: kind, p_ref_type: refType, p_ref_id: refId });
-  if (error) console.error(`[holds] failed to settle wallet for ${userId}:`, error);
+  if (!supabase) return true;
+  const { error } = await supabase.rpc('settle_match', {
+    p_rows: rows.map((r) => ({ user_id: r.userId, delta: r.delta, release: r.release })),
+    p_kind: 'match_result',
+    p_ref_type: refType,
+    p_ref_id: refId,
+  });
+  if (error) { console.error(`[settle] match ${refType}:${refId} NOT settled:`, error); return false; }
+  return true;
 }
 
 /** Rooms only live in this process's memory, so after a restart every hold is stale. */

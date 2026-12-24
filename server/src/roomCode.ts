@@ -1,4 +1,5 @@
 import { matchMaker } from 'colyseus';
+import { randomInt } from 'crypto';
 
 // No 0/O/1/I/L — codes get read aloud and typed on phones.
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -9,7 +10,7 @@ const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 export function newRoomCode(): string {
   for (;;) {
     let code = '';
-    for (let i = 0; i < 6; i++) code += ALPHABET[Math.floor(Math.random() * ALPHABET.length)];
+    for (let i = 0; i < 6; i++) code += ALPHABET[randomInt(ALPHABET.length)];
     if (!matchMaker.getRoomById(code)) return code;
   }
 }

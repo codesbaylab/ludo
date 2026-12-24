@@ -1,4 +1,4 @@
-import { Room, Client, ServerError } from 'colyseus';
+import { Room, Client, ServerError, Deferred } from 'colyseus';
 import { r2 } from '../money';
 import { registerChat } from '../chat';
 import { randomInt } from 'crypto';
@@ -11,9 +11,9 @@ import {
   isSafeAbsoluteIndex,
   movableTokenIndices,
 } from '../rules';
-import { getSupabase, authorizeJoin, holdFunds, releaseFunds, settleWallet, getPlatformSettings, recordDiceCounts, recordMatchRolls, Hold } from '../supabase';
+import { getSupabase, authorizeJoin, holdFunds, releaseFunds, settleMatch, getPlatformSettings, recordDiceCounts, recordMatchRolls, Hold } from '../supabase';
 import { newRoomCode } from '../roomCode';
-import { testOverride, sanitizeName } from '../roomOptions';
+import { testOverride, sanitizeName, clientIp, rateLimitOk } from '../roomOptions';
 import { BOT_NAMES, chooseBotToken } from '../bot';
 
 interface JoinOptions {
@@ -162,6 +162,18 @@ export class LudoRoom extends Room<LudoState> {
     this.onMessage('selectToken', (client, message) => this.handleSelectToken(client, message));
   }
 
+  /** Backstop: a bad message must never take the whole server (and every table on it) down. Colyseus routes any
+   *  exception thrown by a handler or a room hook here instead of letting it crash the process. */
+  onUncaughtException(err: Error, methodName: string) {
+    console.error(`[${this.roomName}] ${methodName} threw (room ${this.roomId}); ignored:`, err?.message ?? err);
+  }
+
+  /** Per-IP join limit, checked before any database work. */
+  onAuth(_client: Client, _options: unknown, request?: any) {
+    if (!rateLimitOk('join:' + clientIp(request), 30)) throw new ServerError(4429, 'too_many_joins');
+    return true;
+  }
+
   async onJoin(client: Client, options: JoinOptions = {}) {
     // Checked before reserving a slot — a banned user must never occupy a
     // seat (even briefly), since the rest of onJoin assumes a reserved slot
@@ -184,6 +196,36 @@ export class LudoRoom extends Room<LudoState> {
       throw new ServerError(check.reason === 'pro_required' ? 4403 : 4401, check.reason);
     }
     const verifiedUserId = check.userId;
+    // One seat per account per table (audit 2, finding 7). A pre-game seat of the same account that is only waiting for a
+    // reconnect is handed over (its reconnect is cancelled and its hold released) so a player whose reconnect failed
+    // isn't locked out; a connected seat means a second tab or a shared token, which is refused.
+    // Two joins with the same account at the same moment: the second waits for nothing and is refused here, before
+    // either reaches an await (the seat map below is only written after the hold is placed).
+    if (verifiedUserId && this.joiningUsers.has(verifiedUserId)) throw new ServerError(4409, 'already_seated');
+    if (verifiedUserId) this.joiningUsers.add(verifiedUserId);
+    try {
+      await this.joinSeat(client, options, check, verifiedUserId);
+    } finally {
+      if (verifiedUserId) this.joiningUsers.delete(verifiedUserId);
+    }
+  }
+
+  private async joinSeat(client: Client, options: JoinOptions, check: { userId?: string; displayName?: string }, verifiedUserId: string | undefined) {
+    if (verifiedUserId) {
+      const oldSid = Object.keys(this.sessionUserIds).find((sid) => this.sessionUserIds[sid] === verifiedUserId);
+      if (oldSid) {
+        const oldSeat = this.state.players.find((p) => p.sessionId === oldSid);
+        const rec = this.pendingReconnects[oldSid];
+        if (!this.state.started && oldSeat && !oldSeat.connected && rec) {
+          rec.reject(new Error('replaced'));
+          await this.leaveDone[oldSid];
+        }
+        if (Object.values(this.sessionUserIds).includes(verifiedUserId)) throw new ServerError(4409, 'already_seated');
+      }
+    }
+    // A table that has started (or finished) takes no new players: a newcomer must never inherit a departed
+    // player's seat, cards or tokens (and the departed player must not escape their stake that way).
+    if (this.state.started || this.state.gameOver) throw new ServerError(4410, 'table_started');
 
     // Reserve the stake BEFORE touching any seat state (the await below would
     // otherwise let two joins pick the same free slot).
@@ -203,7 +245,8 @@ export class LudoRoom extends Room<LudoState> {
       return;
     }
     slot.sessionId = client.sessionId;
-    slot.name = sanitizeName(options.name, `Player ${this.state.players.indexOf(slot) + 1}`);
+    // A verified player's name comes from their profile; the client's name is only used for anonymous free play.
+    slot.name = sanitizeName(check.displayName ?? options.name, `Player ${this.state.players.indexOf(slot) + 1}`);
     slot.connected = true;
     if (verifiedUserId) this.sessionUserIds[client.sessionId] = verifiedUserId;
 
@@ -217,6 +260,8 @@ export class LudoRoom extends Room<LudoState> {
   private startIfReady(): boolean {
     if (this.state.started || !this.state.players.every((p) => p.connected)) return false;
     this.state.started = true;
+    // Explicit lock: Colyseus would otherwise re-open the room to matchmaking as soon as a player leaves.
+    this.lock().catch(() => {});
     this.startedAt = Date.now();
     this.state.statusMessage = `${this.state.players[0]!.name}'s turn.`;
     this.armRollTimer(0);
@@ -224,6 +269,12 @@ export class LudoRoom extends Room<LudoState> {
   }
 
   async onLeave(client: Client, consented: boolean) {
+    const done = this.handleLeave(client, consented);
+    this.leaveDone[client.sessionId] = done;
+    await done;
+  }
+
+  private async handleLeave(client: Client, consented: boolean) {
     const player = this.state.players.find((p) => p.sessionId === client.sessionId);
     if (!player) return;
 
@@ -239,7 +290,10 @@ export class LudoRoom extends Room<LudoState> {
         // Dropped socket (backgrounded app, flaky network): keep the seat and the stake hold for a while.
         this.heldSeats.add(client.sessionId);
         try {
-          await this.allowReconnection(client, this.preStartGraceSeconds);
+          const rec = this.allowReconnection(client, this.preStartGraceSeconds);
+          this.pendingReconnects[client.sessionId] = rec;
+          await rec;
+          delete this.pendingReconnects[client.sessionId];
           this.heldSeats.delete(client.sessionId);
           player.connected = true;
           if (!this.startIfReady()) {
@@ -247,11 +301,13 @@ export class LudoRoom extends Room<LudoState> {
             this.state.statusMessage = `Waiting for players… (${now}/${this.state.players.length})`;
           }
           return;
-        } catch { /* never came back */ }
+        } catch { /* never came back (or replaced by a fresh join from the same account) */ }
+        delete this.pendingReconnects[client.sessionId];
         this.heldSeats.delete(client.sessionId);
       }
       // Seat is empty again, so its reserved stake goes back to the player.
       await this.releaseHold(client.sessionId);
+      delete this.sessionUserIds[client.sessionId];
       return;
     }
 
@@ -384,7 +440,7 @@ export class LudoRoom extends Room<LudoState> {
     if (!this.state.awaitingMove) return;
     if (playerIdx !== this.state.currentPlayerIdx) return;
 
-    const tokenIndex = message.tokenIndex;
+    const tokenIndex = message?.tokenIndex;
     if (typeof tokenIndex !== 'number') return;
     const player = this.state.players[playerIdx]!;
     const token = player.tokens[tokenIndex];
@@ -504,7 +560,9 @@ export class LudoRoom extends Room<LudoState> {
     this.state.statusMessage = statusMessage;
     this.clearTimers();
     this.flushDice();
-    this.persistResult(winnerIdx, endReason).catch((err) => console.error('[ludo] persistResult failed:', err));
+    // Kept so onDispose can wait for it: holds must never be released while a settlement is still running,
+    // or a loser could move the stake out before the loss is taken (audit 2, finding 1).
+    this.settling = this.persistResult(winnerIdx, endReason).catch((err) => console.error('[ludo] persistResult failed:', err));
   }
 
   private passTurn() {
@@ -605,6 +663,7 @@ export class LudoRoom extends Room<LudoState> {
   /** Anything still reserved when the room goes away (match never settled) is refunded. */
   async onDispose() {
     this.flushDice(); // a game that never finished still counts for the dice-fairness check
+    if (this.settling) await this.settling; // settle first; only what settlement did not take is refunded
     await Promise.all(Object.keys(this.holds).map((sid) => this.releaseHold(sid)));
   }
 
@@ -618,6 +677,10 @@ export class LudoRoom extends Room<LudoState> {
     recordMatchRolls(this.roomId, rows).catch(() => {});
   }
 
+  private settling: Promise<void> | null = null;
+  private pendingReconnects: Record<string, Deferred<Client>> = {};
+  private leaveDone: Record<string, Promise<void>> = {};
+  private joiningUsers = new Set<string>();
   private botRecorded = false;
 
   /** Practice vs computer: no wallet, no real-match history, no stats. Just a private row for the human (bot_matches)
@@ -689,18 +752,18 @@ export class LudoRoom extends Room<LudoState> {
       const pot = r2(this.state.stake * players.length);
       const fee = r2(pot * (this.feeRate ?? 0.1));
       const payout = r2(pot - fee);
-      // increment_wallet_balance does `balance = balance + delta` in one
-      // UPDATE statement (see migration add_atomic_increment_wallet_balance_rpc),
-      // so concurrent matches finishing for the same user can no longer race
-      // like a plain read-then-write would.
-      for (let i = 0; i < players.length; i++) {
-        const uid = userIds[i]!;
-        const delta = i === winnerIdx ? r2(payout - this.state.stake) : -this.state.stake;
-        // Applies the result and releases this seat's hold in one statement.
-        const sid = players[i]!.sessionId;
-        const reserved = this.holds[sid]?.amount ?? 0;
-        delete this.holds[sid];
-        await settleWallet(uid, delta, reserved, 'match_result', 'match', match.id);
+      // One atomic settlement for the whole table (settle_match). Holds are only forgotten once it succeeded; if it
+      // fails, nothing moved and onDispose refunds the holds instead.
+      const sids = players.map((p) => p.sessionId);
+      const rows = players.map((p, i) => ({
+        userId: userIds[i]!,
+        delta: i === winnerIdx ? r2(payout - this.state.stake) : -this.state.stake,
+        release: this.holds[p.sessionId]?.amount ?? 0,
+      }));
+      if (await settleMatch(rows, 'match', match.id)) {
+        sids.forEach((sid) => delete this.holds[sid]);
+      } else {
+        await supabase.from('matches').update({ status: 'settle_failed' }).eq('id', match.id);
       }
     }
   }

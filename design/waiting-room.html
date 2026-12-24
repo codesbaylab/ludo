@@ -7,10 +7,10 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Nunito:wght@400;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script src="vendor/supabase-js.js"></script>
 <script src="config.js"></script>
 <script src="supabase-client.js"></script>
-<script src="https://unpkg.com/colyseus.js@0.15.20/dist/colyseus.js"></script>
+<script src="vendor/colyseus.js"></script>
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#ff8a3d">
 <link rel="icon" href="icons/icon-192.png">
@@ -78,7 +78,7 @@
   const playersParam = Number(new URLSearchParams(location.search).get('players'));
   let playerCount = [2, 4].includes(playersParam) ? playersParam : 4;
   // Private rooms: ?room=create makes one (host), ?code=ABC123 joins one (guest).
-  const joinCode = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase();
+  const joinCode = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12); // room codes are letters/digits only; anything else could be markup
   const vsBots = new URLSearchParams(location.search).get('bots') === '1'; // server fills the other seats with bots
   const createPrivate = vsBots || new URLSearchParams(location.search).get('room') === 'create';
   const isPrivate = !!joinCode || createPrivate;
@@ -174,7 +174,7 @@
           const gone = /not found/i.test(err.message);
           document.getElementById('players-title').textContent = gone ? 'Room not found' : 'Room is full';
           document.getElementById('start-hint').innerHTML = gone
-            ? `No room with code <b>${joinCode}</b> — check the code, or the game may have already ended. <a href="lobby.html">Back to lobby</a>`
+            ? `No room with code <b>${escHtml(joinCode)}</b> — check the code, or the game may have already ended. <a href="lobby.html">Back to lobby</a>`
             : 'That room is already full or has started. <a href="lobby.html">Back to lobby</a>';
           document.getElementById('room-code').textContent = joinCode;
           return;
@@ -187,6 +187,12 @@
         if (err && (err.code === 4503 || err.code === 4504)) {
           document.getElementById('players-title').textContent = err.code === 4503 ? 'Down for maintenance' : 'Cash tables are paused';
           document.getElementById('start-hint').innerHTML = (err.code === 4503 ? 'The game is briefly down for maintenance. Please try again soon.' : 'Cash tables are paused right now. Free tables are still open.') + ' <a href="lobby.html">Back to lobby</a>';
+          return;
+        }
+        const FINAL = { 4401: 'Please log in again to join this table.', 4409: 'You are already seated at this table in another tab or device.', 4410: 'This table has already started. Pick another table.', 4429: 'Too many attempts. Wait a minute and try again.' };
+        if (err && FINAL[err.code]) {
+          document.getElementById('players-title').textContent = 'Can\'t join';
+          document.getElementById('start-hint').textContent = FINAL[err.code];
           return;
         }
         if (err && err.code === 4403) {

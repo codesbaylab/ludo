@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Table Kings Admin — 2-step login</title>
+<link rel="stylesheet" href="styles.css">
+<script src="vendor/supabase-js.js"></script>
+<script src="ui-dialog.js"></script>
+<script src="config.js"></script>
+<script src="supabase-client.js"></script>
+<link rel="icon" href="icons/icon-192.png">
+</head>
+<body>
+<div class="app" style="max-width:520px;margin:0 auto;padding:24px">
+  <h1 style="font-size:22px">🔐 2-step login for admins</h1>
+  <p id="status" class="hint">Checking…</p>
+  <div id="setup" style="display:none">
+    <ol style="line-height:1.6">
+      <li>Open an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy…).</li>
+      <li>Scan this QR code, or type the key below.</li>
+      <li>Enter the 6-digit code the app shows.</li>
+    </ol>
+    <img id="qr" alt="QR code for your authenticator app" style="width:220px;height:220px;background:#fff;border-radius:12px;display:block;margin:8px 0">
+    <p>Key: <code id="secret" style="word-break:break-all"></code></p>
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" style="font-size:20px;padding:10px;width:160px">
+    <button id="verify" class="btn btn-primary" style="margin-top:12px">Turn on 2-step login</button>
+  </div>
+  <p style="margin-top:24px"><a href="admin.html">Back to admin</a></p>
+</div>
+<script>
+(async function () {
+  const sb = window.ludoSupabase;
+  const status = document.getElementById('status');
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) { location.href = 'login.html'; return; }
+  const { data: f } = await sb.auth.mfa.listFactors();
+  const all = (f && f.all) || [];
+  if (all.some((x) => x.status === 'verified')) {
+    status.textContent = '2-step login is ON for this account. You will be asked for a code each time you open the admin area.';
+    return;
+  }
+  // Clear any half-finished setup, then start a fresh one.
+  for (const x of all) if (x.status !== 'verified') await sb.auth.mfa.unenroll({ factorId: x.id });
+  const { data: en, error } = await sb.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'Table Kings admin ' + new Date().toISOString().slice(0, 10) });
+  if (error) { status.textContent = 'Could not start setup: ' + error.message; return; }
+  status.textContent = '2-step login is OFF. Set it up now:';
+  document.getElementById('qr').src = en.totp.qr_code;          // data: URL made by Supabase
+  document.getElementById('secret').textContent = en.totp.secret;
+  document.getElementById('setup').style.display = '';
+  document.getElementById('verify').addEventListener('click', async () => {
+    const code = document.getElementById('code').value.replace(/\s+/g, '');
+    const { error: vErr } = await sb.auth.mfa.challengeAndVerify({ factorId: en.id, code });
+    if (vErr) { await ludoAlert({ tone: 'danger', icon: '✋', title: 'Wrong code', message: 'That code did not work. Try the newest code in your app.' }); return; }
+    document.getElementById('setup').style.display = 'none';
+    status.textContent = 'Done: 2-step login is ON. Keep the authenticator app safe; you need it to open the admin area.';
+  });
+})();
+</script>
+</body>
+</html>

@@ -7,10 +7,10 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Nunito:wght@400;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script src="vendor/supabase-js.js"></script>
 <script src="config.js"></script>
 <script src="supabase-client.js"></script>
-<script src="https://unpkg.com/colyseus.js@0.15.20/dist/colyseus.js"></script>
+<script src="vendor/colyseus.js"></script>
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#0f6b47">
 <link rel="icon" href="icons/icon-192.png">
@@ -917,7 +917,7 @@
     // The OS may have discarded this page in the background: resume the seat we last held.
     if (!joined) {
       const seat = ludoReadSeat('rummySeat');
-      const wantCode = (qp.get('code') || '').toUpperCase();
+      const wantCode = (qp.get('code') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
       if (seat && (!wantCode || String(seat.token).split(':')[0] === wantCode)) {
         document.getElementById('connecting-status').textContent = 'Resuming your seat…';
         for (let attempt = 1; attempt <= 4 && !joined; attempt++) {
@@ -950,7 +950,7 @@
           };
           // Private tables (waiting-room passes ?code=) re-join THAT table by code,
           // never joinOrCreate (which would drop the player into a public one).
-          const privateCode = (qp.get('code') || '').toUpperCase();
+          const privateCode = (qp.get('code') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
           joined = privateCode
             ? await client.joinById(privateCode, fallbackOptions)
             : await client.joinOrCreate('rummy', fallbackOptions);
@@ -967,6 +967,8 @@
             document.getElementById('connecting-status').innerHTML = (err.code === 4503 ? 'The game is briefly down for maintenance. Please try again soon.' : 'Cash tables are paused right now. Free tables are still open.') + ' <a href="rummy-lobby.html">Back to Rummy lobby</a>';
             return;
           }
+          const FINAL = { 4401: 'Please log in again to join this table.', 4409: 'You are already seated at this table in another tab or device.', 4410: 'This table has already started. Pick another table.', 4429: 'Too many attempts. Wait a minute and try again.' };
+          if (err && FINAL[err.code]) { document.getElementById('connecting-status').textContent = FINAL[err.code]; return; }
           if (err && err.code === 4403) {
             document.getElementById('connecting-status').innerHTML = 'Cash tables are for Pro members. <a href="wallet.html#pro">Go Pro</a>';
             return;

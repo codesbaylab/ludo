@@ -15,6 +15,9 @@
     "test:sim:bots": "tsx src/test/simulateBotMatch.ts",
     "test:sim:cash": "tsx src/test/simulateCashRoom.ts",
     "test:sim:guards": "tsx src/test/simulateRoomGuards.ts",
+    "test:sim:settle": "tsx src/test/simulateSettleRace.ts",
+    "test:sim:joins": "tsx src/test/simulateJoinGuards.ts",
+    "test:sim:badmsg": "tsx src/test/simulateBadMessages.ts",
     "test:sim:chat": "tsx src/test/simulateChat.ts",
     "test:sim:reconnect": "tsx src/test/simulateWaitingReconnect.ts",
     "test:sim:rummy": "tsx src/test/simulateRummyMatch.ts",
@@ -22,7 +25,8 @@
     "sweep": "tsx src/tools/sweep.ts",
     "xpub": "tsx src/tools/xpub.ts",
     "test:bsc": "tsx src/test/testBsc.ts",
-    "test:xpub": "tsx src/test/testXpub.ts"
+    "test:xpub": "tsx src/test/testXpub.ts",
+    "test:watcher": "tsx src/test/testWatcherCatchup.ts"
   },
   "dependencies": {
     "@colyseus/schema": "^2.0.35",
@@ -40,5 +44,10 @@
     "colyseus.js": "^0.15.20",
     "tsx": "^4.16.2",
     "typescript": "^5.5.4"
+  },
+  "overrides": {
+    "@colyseus/core": {
+      "ws": "8.23.4"
+    }
   }
 }

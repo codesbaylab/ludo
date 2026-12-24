@@ -195,8 +195,13 @@
   // ---------- boot / shell ----------
   async function boot(cfg) {
     document.body.classList.add('am');
-    const { data: { session } } = await sb.auth.getSession();
+    let { data: { session } } = await sb.auth.getSession();
     if (!session) { location.href = 'login.html'; return; }
+    // 2-step login (audit 2, finding 2): if this account has an authenticator set up, ask for its code before
+    // anything else. The database refuses admin work in a session that skipped it.
+    const mfa = await ensureMfa();
+    if (mfa === 'failed') { await sb.auth.signOut(); location.href = 'login.html'; return; }
+    session = (await sb.auth.getSession()).data.session;
     const { data: me } = await sb.from('profiles').select('id, display_name, is_admin, admin_role').eq('id', session.user.id).single();
     if (!me || !me.is_admin) {
       document.body.innerHTML = '<div style="padding:60px 20px;text-align:center;font-weight:800">Admins only — taking you back…</div>';
@@ -231,7 +236,34 @@
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setNav(false); });
     tabs();
     loadBadges();
+    if (AD.mfaMissing) {
+      const warn = document.createElement('div');
+      warn.className = 'empty-note';
+      warn.style.cssText = 'margin:0 0 14px;border:2px solid #ffc93c;background:#fff6dc;font-weight:800';
+      const link = document.createElement('a'); link.href = 'admin-mfa.html'; link.textContent = 'Turn on 2-step login';
+      warn.append('🔐 This admin account has no 2-step login yet. ', link, ' — until you do, anyone with your password gets full admin access.');
+      document.getElementById('mount').prepend(warn);
+    }
     if (cfg.init) await run(() => cfg.init(AD));
+  }
+  async function ensureMfa() {
+    try {
+      const { data: aal, error } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (error) return 'none';
+      if (aal.currentLevel === 'aal2') return 'ok';
+      if (aal.nextLevel !== 'aal2') { AD.mfaMissing = true; return 'none'; }
+      const { data: f } = await sb.auth.mfa.listFactors();
+      const totp = (f && f.totp || []).find((x) => x.status === 'verified');
+      if (!totp) { AD.mfaMissing = true; return 'none'; }
+      for (let tries = 0; tries < 5; tries++) {
+        const res = await ludoForm({ tone: 'info', icon: '🔐', title: '2-step login', message: 'Enter the 6-digit code from your authenticator app.', fields: [{ name: 'code', label: 'Code', placeholder: '123456', required: true }], confirmText: 'Verify', cancelText: 'Log out' });
+        if (!res) return 'failed';
+        const { error: vErr } = await sb.auth.mfa.challengeAndVerify({ factorId: totp.id, code: String(res.code).replace(/\s+/g, '') });
+        if (!vErr) return 'ok';
+        await ludoAlert({ tone: 'danger', icon: '✋', title: 'Wrong code', message: 'That code did not work. Try the newest code in your app.' });
+      }
+      return 'failed';
+    } catch (e) { return 'none'; }
   }
   async function loadBadges() {
     try {

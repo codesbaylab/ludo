@@ -705,7 +705,7 @@
   // Set by waiting-room.html for private rooms, so a failed handoff falls back to
   // re-joining THAT room by code instead of joinOrCreate (which would drop a
   // private-room player into a random public table).
-  const privateRoomCode = (new URLSearchParams(location.search).get('code') || '').toUpperCase();
+  const privateRoomCode = (new URLSearchParams(location.search).get('code') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
 
   let room = null;
   let myPlayerIdx = -1;
@@ -885,6 +885,8 @@
             connectingStatus.innerHTML = (err.code === 4503 ? 'The game is briefly down for maintenance. Please try again soon.' : 'Cash tables are paused right now. Free tables are still open.') + ' <a href="lobby.html">Back to lobby</a>';
             return;
           }
+          const FINAL = { 4401: 'Please log in again to join this table.', 4409: 'You are already seated at this table in another tab or device.', 4410: 'This table has already started. Pick another table.', 4429: 'Too many attempts. Wait a minute and try again.' };
+          if (err && FINAL[err.code]) { connectingStatus.textContent = FINAL[err.code]; return; }
           if (err && err.code === 4403) {
             connectingStatus.innerHTML = 'Cash tables are for Pro members. <a href="wallet.html#pro">Go Pro</a>';
             return;

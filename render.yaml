@@ -22,3 +22,33 @@ services:
     runtime: static
     buildCommand: ""
     staticPublishPath: ./design
+    # Security headers (audit 1 #7). design/_headers only works on Cloudflare Pages; Render reads these.
+    # If the game server or Supabase URL in design/config.js changes, update connect-src here too.
+    headers:
+      - path: /*
+        name: Content-Security-Policy
+        value: "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://suojgcpxdelpvbfjcrfn.supabase.co wss://suojgcpxdelpvbfjcrfn.supabase.co https://ludo-x96u.onrender.com wss://ludo-x96u.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; manifest-src 'self'; worker-src 'self'"
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      - path: /*
+        name: Permissions-Policy
+        value: camera=(), microphone=(), geolocation=(), payment=()
+      - path: /*
+        name: Strict-Transport-Security
+        value: max-age=31536000; includeSubDomains
+      - path: /*
+        name: Cross-Origin-Opener-Policy
+        value: same-origin
+      - path: /*.html
+        name: Cache-Control
+        value: public, max-age=0, must-revalidate
+      - path: /version.txt
+        name: Cache-Control
+        value: no-store
