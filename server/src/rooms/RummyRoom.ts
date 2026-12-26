@@ -1,9 +1,10 @@
-import { Room, Client, ServerError, Deferred } from 'colyseus';
+import { Room, Client, ServerError, Deferred } from '@colyseus/core';
 import { r2, floor2 } from '../money';
 import { registerChat } from '../chat';
 import { ArraySchema } from '@colyseus/schema';
 import { RummyState, RummyPlayerState, CardState } from './schema/RummyState';
 import * as Engine from '../rummy/engine';
+import { DeviceGuard } from '../deviceGuard';
 import { getSupabase, authorizeJoin, holdFunds, releaseFunds, settleMatch, getPlatformSettings, Hold } from '../supabase';
 import { newRoomCode } from '../roomCode';
 import { testOverride, sanitizeName, clientIp, rateLimitOk } from '../roomOptions';
@@ -12,6 +13,7 @@ interface JoinOptions {
   name?: string;
   userId?: string;
   accessToken?: string; // verified server-side; every Rummy table here is real-money, so Pro is required.
+  deviceId?: string; // per-install id (localStorage ludo_device_id); cash tables refuse two accounts from one device
 }
 
 interface CreateOptions {
@@ -71,6 +73,7 @@ export class RummyRoom extends Room<RummyState> {
   // Supabase auth user id per session, only populated for clients that pass
   // one at join time. Not part of the synced schema (opponents don't need it).
   private sessionUserIds: Record<string, string> = {};
+  private devices = new DeviceGuard();
   private isFree = false;
   private feeRate: number | null = null;   // admin-editable; fixed when the table is first joined
   private startedAt = 0;
@@ -181,9 +184,11 @@ export class RummyRoom extends Room<RummyState> {
     if (verifiedUserId && this.joiningUsers.has(verifiedUserId)) throw new ServerError(4409, 'already_seated');
     if (verifiedUserId) this.joiningUsers.add(verifiedUserId);
     try {
+      // Two accounts from one device can't sit at the same cash table (full review Dec 26, item 7).
+      if (verifiedUserId && !this.isFree) await this.devices.check(verifiedUserId, options.deviceId);
       await this.joinSeat(client, options, check, verifiedUserId);
     } finally {
-      if (verifiedUserId) this.joiningUsers.delete(verifiedUserId);
+      if (verifiedUserId) { this.joiningUsers.delete(verifiedUserId); this.devices.done(verifiedUserId); }
     }
   }
 
@@ -230,7 +235,7 @@ export class RummyRoom extends Room<RummyState> {
     // A verified player's name comes from their profile; the client's name is only used for anonymous free play.
     slot.name = sanitizeName(check.displayName ?? options.name, `Player ${seatIdx + 1}`);
     slot.connected = true;
-    if (verifiedUserId) this.sessionUserIds[client.sessionId] = verifiedUserId;
+    if (verifiedUserId) { this.sessionUserIds[client.sessionId] = verifiedUserId; this.devices.seat(client.sessionId, verifiedUserId); }
 
     if (!this.startIfReady()) {
       const connected = this.state.players.filter((p) => p.connected).length;
@@ -287,6 +292,7 @@ export class RummyRoom extends Room<RummyState> {
       // Seat is empty again, so its reserved stake goes back to the player.
       await this.releaseHold(client.sessionId);
       delete this.sessionUserIds[client.sessionId];
+      this.devices.free(client.sessionId);
       return;
     }
 

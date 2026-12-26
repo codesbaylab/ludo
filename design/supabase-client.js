@@ -88,10 +88,15 @@
 
   // Records a login/app-open for fraud checks (shared device/IP) and activity charts.
   // A random per-install device id lives in localStorage; failures never matter to the player.
+  // Also sent when joining a cash table, so the server can refuse two accounts from one device at one table.
+  window.ludoDeviceId = function () {
+    let dev = null;
+    try { dev = localStorage.getItem('ludo_device_id'); if (!dev) { dev = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)); localStorage.setItem('ludo_device_id', dev); } } catch (e) { /* storage blocked */ }
+    return dev;
+  };
   window.ludoLogEvent = async function (event) {
     try {
-      let dev = null;
-      try { dev = localStorage.getItem('ludo_device_id'); if (!dev) { dev = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)); localStorage.setItem('ludo_device_id', dev); } } catch (e) { /* storage blocked */ }
+      const dev = window.ludoDeviceId();
       await Promise.race([window.ludoSupabase.rpc('log_player_event', { p_event: event, p_device_id: dev }), new Promise((r) => setTimeout(r, 1500))]);
     } catch (e) { /* analytics must never block the app */ }
   };

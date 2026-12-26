@@ -1,7 +1,7 @@
 // Quick chat: only whitelisted ids are relayed, and spam is rate-limited.
 import http from 'http';
 import express from 'express';
-import { Server } from 'colyseus';
+import { Server } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import { Client } from 'colyseus.js';
 import { LudoRoom } from '../rooms/LudoRoom';

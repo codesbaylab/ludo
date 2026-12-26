@@ -1,7 +1,7 @@
 // A waiting-room player whose socket drops (backgrounded app) must keep their seat, and a stranger must not be able to take it.
 import http from 'http';
 import express from 'express';
-import { Server } from 'colyseus';
+import { Server } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import { Client } from 'colyseus.js';
 import { LudoRoom } from '../rooms/LudoRoom';

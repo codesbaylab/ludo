@@ -50,3 +50,14 @@ ERROR:  transfers are on hold for this account — please contact support
  bob -> frozen cat: 5.00
  after: cat=55.00, img src=x onerror=alert(1)yyyyyyyyyyyyyy=45.00
  unfrozen cat -> bob: 5.00
+--- 16. withdrawals: $10 minimum and $1,000 per 24 hours (rejected requests do not count)
+ERROR:  minimum withdrawal is 10
+ bob withdraws 600
+ERROR:  daily withdrawal limit reached (1000 per 24 hours, 400 left)
+ bob withdraws 400
+ERROR:  daily withdrawal limit reached (1000 per 24 hours, 0 left)
+ after a rejection bob withdraws 10
+ bob balance: 3990
+ERROR:  not authorized
+ limits now: 20 / 2000
+ERROR:  minimum withdrawal is 20

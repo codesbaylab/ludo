@@ -1,4 +1,4 @@
-import { matchMaker } from 'colyseus';
+import { matchMaker } from '@colyseus/core';
 import { randomInt } from 'crypto';
 
 // No 0/O/1/I/L — codes get read aloud and typed on phones.

@@ -4,7 +4,7 @@
 //  - a pre-game seat whose reconnect failed can be taken back by the same account
 import http from 'http';
 import express from 'express';
-import { Server } from 'colyseus';
+import { Server } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import { Client } from 'colyseus.js';
 
@@ -16,7 +16,7 @@ const fake: any = {
   from: (table: string) => {
     let id = '';
     const b: any = {
-      select: () => b, in: () => b, update: () => b,
+      select: () => b, in: () => b, update: () => b, gte: () => b, not: () => b, limit: () => b, then: (res: any) => res({ data: [], error: null }),
       eq: (_c: string, v: string) => { id = v; return b; },
       single: async () => table === 'profiles' ? { data: { is_pro: true, is_banned: false, display_name: 'Profile-' + id } } : table === 'app_settings' ? { data: { platform_fee_pct: 10, flags: {} } } : { data: { id: 'm1' } },
       insert: (row: any) => { inserts.push({ table, row }); const i: any = { select: () => i, single: async () => ({ data: { id: 'm1' }, error: null }), then: (res: any) => res({ error: null }) }; return i; },
