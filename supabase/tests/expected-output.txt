@@ -45,3 +45,8 @@ ERROR:  permission denied for table wallets
 ERROR:  permission denied for table profiles
  still banned: true
 ERROR:  account banned
+--- 15. a player with frozen withdrawals cannot send money by transfer (can still receive)
+ERROR:  transfers are on hold for this account — please contact support
+ bob -> frozen cat: 5.00
+ after: cat=55.00, img src=x onerror=alert(1)yyyyyyyyyyyyyy=45.00
+ unfrozen cat -> bob: 5.00

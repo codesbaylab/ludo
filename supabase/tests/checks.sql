@@ -55,3 +55,11 @@ begin; set local request.jwt.claim.role = 'service_role'; update public.profiles
 begin; set local role authenticated; set local request.jwt.claim.sub = :'B'; set local request.jwt.claim.role = 'authenticated'; update public.profiles set is_banned = false where id = auth.uid(); commit;
 select 'still banned: ' || is_banned from public.profiles where id = :'B';
 begin; set local role authenticated; set local request.jwt.claim.sub = :'B'; set local request.jwt.claim.role = 'authenticated'; select public.request_withdrawal(1, '0x' || repeat('c',40)); commit;
+\echo '--- 15. a player with frozen withdrawals cannot send money by transfer (can still receive)'
+begin; set local request.jwt.claim.role = 'service_role'; update public.profiles set is_banned = false, withdrawals_frozen = false where id = :'B'; update public.profiles set player_id = 'BOBBOB22' where id = :'B'; update public.profiles set player_id = 'CATCAT33', withdrawals_frozen = true where id = :'C'; commit;
+update public.wallets set balance = 50, held = 0 where user_id in (:'B', :'C');
+begin; set local role authenticated; set local request.jwt.claim.sub = :'C'; set local request.jwt.claim.role = 'authenticated'; select public.transfer_balance('BOBBOB22', 5); commit;
+begin; set local role authenticated; set local request.jwt.claim.sub = :'B'; set local request.jwt.claim.role = 'authenticated'; select 'bob -> frozen cat: ' || (public.transfer_balance('CATCAT33', 5) ->> 'amount'); commit;
+select 'after: ' || string_agg(p.display_name || '=' || w.balance, ', ' order by p.display_name) from public.wallets w join public.profiles p on p.id = w.user_id where w.user_id in (:'B', :'C');
+begin; set local request.jwt.claim.role = 'service_role'; update public.profiles set withdrawals_frozen = false where id = :'C'; commit;
+begin; set local role authenticated; set local request.jwt.claim.sub = :'C'; set local request.jwt.claim.role = 'authenticated'; select 'unfrozen cat -> bob: ' || (public.transfer_balance('BOBBOB22', 5) ->> 'amount'); commit;

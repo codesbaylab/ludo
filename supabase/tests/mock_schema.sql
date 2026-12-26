@@ -63,6 +63,11 @@ $function$;
 create function public.gen_player_id() returns text language sql as $$ select 'X' $$;
 create function public.gen_referral_code() returns text language sql as $$ select 'X' $$;
 -- users: a (admin super), b, c players
+
+-- transfers (for the 20261226 transfer-freeze migration)
+alter table public.app_settings add column transfer_min numeric default 1, add column transfer_max numeric default 500, add column transfer_daily_max numeric default 2000;
+create table public.transfers (id uuid primary key default gen_random_uuid(), sender_id uuid, recipient_id uuid, amount numeric, created_at timestamptz default now());
+grant all on public.transfers to anon, authenticated, service_role;
 insert into public.profiles (id, display_name, is_admin, admin_role) values ('00000000-0000-0000-0000-00000000000a','admin',true,null);
 insert into public.profiles (id, display_name) values ('00000000-0000-0000-0000-00000000000b','bob'), ('00000000-0000-0000-0000-00000000000c','cat');
 insert into public.wallets values ('00000000-0000-0000-0000-00000000000b',20,10), ('00000000-0000-0000-0000-00000000000c',20,10), ('00000000-0000-0000-0000-00000000000a',0,0);
