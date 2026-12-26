@@ -2,6 +2,8 @@
 \set B '00000000-0000-0000-0000-00000000000b'
 \set C '00000000-0000-0000-0000-00000000000c'
 \set A '00000000-0000-0000-0000-00000000000a'
+-- Sections 1-15 check older rules with tiny amounts; the withdrawal minimum is tested in section 16.
+update public.app_settings set withdrawal_min = 0 where id = true;
 \echo '--- 1. a player cannot call settle_match'
 begin; set local role authenticated; set local request.jwt.claim.sub = :'B'; select public.settle_match('[{"user_id":"00000000-0000-0000-0000-00000000000b","delta":100,"release":0},{"user_id":"00000000-0000-0000-0000-00000000000c","delta":0,"release":0}]', 'match_result', 'match', 'x'); commit;
 \echo '--- 2. valid settlement (bob wins 8, cat loses 10)'
@@ -55,3 +57,20 @@ begin; set local request.jwt.claim.role = 'service_role'; update public.profiles
 begin; set local role authenticated; set local request.jwt.claim.sub = :'B'; set local request.jwt.claim.role = 'authenticated'; update public.profiles set is_banned = false where id = auth.uid(); commit;
 select 'still banned: ' || is_banned from public.profiles where id = :'B';
 begin; set local role authenticated; set local request.jwt.claim.sub = :'B'; set local request.jwt.claim.role = 'authenticated'; select public.request_withdrawal(1, '0x' || repeat('c',40)); commit;
+\echo '--- 16. withdrawals: $10 minimum and $1,000 per 24 hours (rejected requests do not count)'
+update public.app_settings set flags = flags - 'admin_mfa_required', withdrawal_min = 10 where id = true;
+begin; set local request.jwt.claim.role = 'service_role'; update public.profiles set is_banned = false, withdrawals_frozen = false where id = :'B'; commit;
+update public.wallets set balance = 5000, held = 0 where user_id = :'B';
+update public.crypto_withdrawals set requested_at = now() - interval '2 days' where user_id = :'B'; -- earlier sections' requests are outside the 24 hours
+begin; set local role authenticated; set local request.jwt.claim.sub = :'B'; set local request.jwt.claim.role = 'authenticated'; select public.request_withdrawal(5, '0x' || repeat('d',40)); commit;
+begin; set local role authenticated; set local request.jwt.claim.sub = :'B'; set local request.jwt.claim.role = 'authenticated'; select 'bob withdraws ' || (public.request_withdrawal(600, '0x' || repeat('d',40))).amount_inr; commit;
+begin; set local role authenticated; set local request.jwt.claim.sub = :'B'; set local request.jwt.claim.role = 'authenticated'; select public.request_withdrawal(500, '0x' || repeat('d',40)); commit;
+begin; set local role authenticated; set local request.jwt.claim.sub = :'B'; set local request.jwt.claim.role = 'authenticated'; select 'bob withdraws ' || (public.request_withdrawal(400, '0x' || repeat('d',40))).amount_inr; commit;
+begin; set local role authenticated; set local request.jwt.claim.sub = :'B'; set local request.jwt.claim.role = 'authenticated'; select public.request_withdrawal(10, '0x' || repeat('d',40)); commit;
+update public.crypto_withdrawals set status = 'rejected' where user_id = :'B' and amount_inr = 400;
+begin; set local role authenticated; set local request.jwt.claim.sub = :'B'; set local request.jwt.claim.role = 'authenticated'; select 'after a rejection bob withdraws ' || (public.request_withdrawal(10, '0x' || repeat('d',40))).amount_inr; commit;
+select 'bob balance: ' || balance from public.wallets where user_id = :'B';
+begin; set local role authenticated; set local request.jwt.claim.sub = :'B'; set local request.jwt.claim.role = 'authenticated'; select public.admin_set_settings('{"withdrawal_min": 20}'); commit;
+begin; set local role authenticated; set local request.jwt.claim.sub = :'A'; set local request.jwt.claim.role = 'authenticated'; select public.admin_set_settings('{"withdrawal_min": 20, "withdrawal_daily_max": 2000}'); commit;
+select 'limits now: ' || withdrawal_min || ' / ' || withdrawal_daily_max from public.app_settings;
+begin; set local role authenticated; set local request.jwt.claim.sub = :'B'; set local request.jwt.claim.role = 'authenticated'; select public.request_withdrawal(15, '0x' || repeat('d',40)); commit;

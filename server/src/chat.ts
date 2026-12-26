@@ -1,4 +1,4 @@
-import type { Client, Room } from 'colyseus';
+import type { Client, Room } from '@colyseus/core';
 
 // Quick chat: players can only send ids from this fixed list (no free text), so there is nothing to moderate and
 // no way to pass card information at a Rummy table. The wording lives in design/chat.js - keep the ids in sync.

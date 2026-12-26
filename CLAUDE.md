@@ -208,10 +208,9 @@ server backed by a Supabase project for auth/wallet-ledger/match-history, also o
   balance, real games-played/wins/win-rate, real per-match results (via the `supabase-client.js`
   helpers above), and a real merged transaction list on `wallet.html` (match stakes/winnings +
   real USDT deposits, time-sorted together — see "Crypto deposits" below; no more mock/fabricated
-  entries in that list). `wallet.html`'s Deposit panel is a real USDT (Solana) address + QR code
+  entries in that list). `wallet.html`'s Deposit panel is a real USDT (BSC/BEP20) address + QR code
   (fetched from the game server, not the Colyseus WS connection — see "Crypto deposits"); Withdraw
-  is still the explicitly-labeled "Mock gateway" demo UI (deposits only so far, on purpose — see
-  "Crypto deposits"). `profile.html`'s Log Out now actually calls `auth.signOut()` (it previously
+  is a real request (see "Withdrawals"). `profile.html`'s Log Out now actually calls `auth.signOut()` (it previously
   just navigated away, leaving the session live). The fake "✓ Verified"/"Identity Verification
   (KYC)" badges on `profile.html` were removed rather than left fabricated — no such feature
   exists anywhere in the schema or backend. `profile.html` also has a Change Password panel
@@ -1233,7 +1232,7 @@ moved out of the per-user deposit addresses.
 - **RLS**: same shape as `crypto_deposits` — `crypto_withdrawals_select_own` (a user sees their own
   requests) + `crypto_withdrawals_select_admin` (`is_admin(auth.uid())` sees all). No client insert
   policy on the table itself — the only way a row is created is through `request_withdrawal()`.
-- **`design/wallet.html`**: the Withdraw panel now takes a real amount + Solana address and calls
+- **`design/wallet.html`**: the Withdraw panel now takes a real amount + BSC (BEP20) address and calls
   `request_withdrawal` directly; "Transaction History" merges withdrawals in as a third source
   alongside match results and deposits, showing Pending/Paid/Rejected status per row.
 - **`design/admin.html`**: a "Withdrawal Requests" section lists pending (and past) requests with
@@ -1285,6 +1284,25 @@ tables (Ludo stake > 0 and every Rummy cash table) and the referral link. Migrat
   redirects free users there for stake > 0 and shows the real balance, `wallet.html` has the upgrade
   card, `profile.html` has the Refer & Earn panel (Pro only; `my_referral_summary()` RPC).
 - `design/pro-referral-mockup.html` is the approved design mockup, left in place (unlinked).
+
+## Full review fixes (Dec 26, 2026, branch fix/review-code-parts — not merged/applied until the owner says)
+
+- **Colyseus packages**: the server depends on `@colyseus/core` 0.15.57 + `@colyseus/ws-transport` directly instead of the
+  `colyseus` meta-package (which pulled in unused `@colyseus/auth`, redis drivers, `grant`, `uuid`, `elliptic`). Same code,
+  imports changed from `'colyseus'` to `'@colyseus/core'`. `npm audit --omit=dev`: 12 -> 3 (left: nanoid 2 inside core 0.15,
+  only exploitable with non-integer sizes, which Colyseus never passes). The real fix is a 0.15 -> 0.16+ major upgrade
+  (schema v3, client SDK, reconnection API) — a separate project with a full live retest.
+- **One device per cash table** (`server/src/deviceGuard.ts`): every cash join (Ludo stake > 0, Rummy non-free) collects the
+  account's device ids from `player_events` (last 90 days) plus the `deviceId` join option (`window.ludoDeviceId()`, the same
+  localStorage id `ludoLogEvent` logs). A join is refused with `ServerError(4411 'same_device')` when a different account
+  at the table (seated or joining at the same moment) shares any of them. Free tables are not checked. A failed lookup does
+  not block the join. Clearing storage or a second phone gets past it; the risk rules still flag those. Test:
+  `npm run test:sim:devices`.
+- **Withdrawal limits** (migration `20261226090000_withdrawal_min_and_daily_cap.sql`): `app_settings.withdrawal_min`
+  (default $10) and `withdrawal_daily_max` (default $1,000 requested per player per rolling 24 h, rejected requests not
+  counted), enforced in `request_withdrawal`, editable by super admins (Admin > Settings > Withdrawal limits via
+  `admin_set_settings`), shown on `wallet.html`. DB checks section 16.
+- **Transfer freeze** is on its own branch `security/transfer-freeze-check` (migration `20261226080000_...`), kept separate.
 
 ## Running it
 

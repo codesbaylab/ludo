@@ -3,7 +3,7 @@ process.env.NODE_ENV = 'production';
 delete process.env.ALLOW_TEST_ROOM_OPTIONS;
 import http from 'http';
 import express from 'express';
-import { Server, matchMaker } from 'colyseus';
+import { Server, matchMaker } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import { Client } from 'colyseus.js';
 import { LudoRoom } from '../rooms/LudoRoom';

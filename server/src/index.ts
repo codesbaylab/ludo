@@ -1,7 +1,7 @@
 import http from 'http';
 import express from 'express';
 import cors from 'cors';
-import { Server, matchMaker } from 'colyseus';
+import { Server, matchMaker } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import { LudoRoom } from './rooms/LudoRoom';
 import { RummyRoom } from './rooms/RummyRoom';

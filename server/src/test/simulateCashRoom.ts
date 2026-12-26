@@ -1,7 +1,7 @@
 // Custom cash room checks: stake sanitising + join-by-code adopting the host's stake.
 import http from 'http';
 import express from 'express';
-import { Server } from 'colyseus';
+import { Server } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import { Client } from 'colyseus.js';
 import { LudoRoom } from '../rooms/LudoRoom';

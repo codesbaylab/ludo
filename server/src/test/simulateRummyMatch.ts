@@ -12,7 +12,7 @@
 
 import http from 'http';
 import express from 'express';
-import { Server } from 'colyseus';
+import { Server } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import { Client, Room } from 'colyseus.js';
 import { RummyRoom } from '../rooms/RummyRoom';

@@ -2,7 +2,7 @@
 // Before the fix, `room.send('selectToken')` while choosing a token threw inside the handler and killed the process.
 import http from 'http';
 import express from 'express';
-import { Server } from 'colyseus';
+import { Server } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import { Client } from 'colyseus.js';
 import { LudoRoom } from '../rooms/LudoRoom';

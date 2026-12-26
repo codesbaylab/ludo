@@ -2,7 +2,7 @@
 // room and tries to move the stake out at once must still lose it, and no money may be created.
 import http from 'http';
 import express from 'express';
-import { Server } from 'colyseus';
+import { Server } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
 import { Client } from 'colyseus.js';
 
@@ -16,7 +16,7 @@ const fake: any = {
   auth: { getUser: async (t: string) => ({ data: { user: { id: t } }, error: null }) },
   from: (table: string) => {
     const b: any = {
-      select: () => b, eq: () => b, in: () => b,
+      select: () => b, eq: () => b, in: () => b, gte: () => b, not: () => b, limit: () => b, then: (res: any) => res({ data: [], error: null }),
       single: async () => table === 'profiles' ? { data: { is_pro: true, is_banned: false } } : table === 'app_settings' ? { data: { platform_fee_pct: 10, flags: {} } } : { data: { id: 'match-1' } },
       insert: () => { const i: any = { select: () => i, single: async () => { await sleep(250); return { data: { id: 'match-1' }, error: null }; }, then: (res: any) => sleep(250).then(() => res({ error: null })) }; return i; },
     };

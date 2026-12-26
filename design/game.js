@@ -866,6 +866,7 @@
             name: profile?.display_name || session.user.email || 'Player',
             userId: session.user.id,
             accessToken: session.access_token,
+            deviceId: window.ludoDeviceId ? window.ludoDeviceId() : undefined,
             stake: joinStake,
             playerCount: joinPlayerCount,
           };
@@ -885,7 +886,7 @@
             connectingStatus.innerHTML = (err.code === 4503 ? 'The game is briefly down for maintenance. Please try again soon.' : 'Cash tables are paused right now. Free tables are still open.') + ' <a href="lobby.html">Back to lobby</a>';
             return;
           }
-          const FINAL = { 4401: 'Please log in again to join this table.', 4409: 'You are already seated at this table in another tab or device.', 4410: 'This table has already started. Pick another table.', 4429: 'Too many attempts. Wait a minute and try again.' };
+          const FINAL = { 4401: 'Please log in again to join this table.', 4409: 'You are already seated at this table in another tab or device.', 4410: 'This table has already started. Pick another table.', 4411: 'Another account from this phone is already at this table. One account per device per cash table.', 4429: 'Too many attempts. Wait a minute and try again.' };
           if (err && FINAL[err.code]) { connectingStatus.textContent = FINAL[err.code]; return; }
           if (err && err.code === 4403) {
             connectingStatus.innerHTML = 'Cash tables are for Pro members. <a href="wallet.html#pro">Go Pro</a>';
