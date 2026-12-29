@@ -40,6 +40,35 @@
   const yardEls = {}; // color -> .yard-inner div
   let centerEl = null;
 
+  // Every player sees their own yard at the bottom-left. The server's board is
+  // unchanged: only the screen position is turned, in quarter turns clockwise.
+  // Cells are turned (not the whole grid) so stars and tokens stay upright.
+  const BOTTOM_LEFT_TURNS = { red: 3, green: 2, yellow: 1, blue: 0 };
+  let boardTurns = 0;
+  const placed = []; // { el, r, c, span } in unturned grid coordinates
+
+  function turnCell(r, c, span) {
+    for (let i = 0; i < boardTurns; i++) [r, c] = [c, size + 2 - r - span];
+    return [r, c];
+  }
+  function place(el, r, c, span) {
+    const [tr, tc] = turnCell(r, c, span);
+    el.style.gridRow = tr + ' / span ' + span;
+    el.style.gridColumn = tc + ' / span ' + span;
+  }
+  function addPlaced(el, r, c, span) {
+    placed.push({ el, r, c, span });
+    place(el, r, c, span);
+    grid.appendChild(el);
+  }
+  function orientBoard(color) {
+    const turns = BOTTOM_LEFT_TURNS[color] || 0;
+    if (turns === boardTurns) return;
+    boardTurns = turns;
+    placed.forEach(p => place(p.el, p.r, p.c, p.span));
+    centerEl.style.setProperty('--turn', (turns * 90) + 'deg');
+  }
+
   for (let r = 1; r <= size; r++) {
     for (let c = 1; c <= size; c++) {
       const info = classify(r, c);
@@ -53,25 +82,23 @@
         const color = info.cls.includes('red') ? 'red' : info.cls.includes('green') ? 'green' : info.cls.includes('yellow') ? 'yellow' : 'blue';
         yardEls[color] = inner;
         div.appendChild(inner);
-        grid.appendChild(div);
+        addPlaced(div, r, c, 6);
         continue;
       }
       if (info.type === 'center') {
         if (!(r === 7 && c === 7)) continue;
         const div = document.createElement('div');
         div.className = info.cls;
-        grid.appendChild(div);
+        addPlaced(div, r, c, 3);
         centerEl = div;
         continue;
       }
       const div = document.createElement('div');
       div.className = info.cls;
-      div.style.gridColumn = c;
-      div.style.gridRow = r;
       const key = r + ',' + c;
       if (entryCells[key]) div.classList.add('entry-' + entryCells[key]);
       if (starCells[key]) div.classList.add('star', 'c-' + starCells[key]);
-      grid.appendChild(div);
+      addPlaced(div, r, c, 1);
     }
   }
 
@@ -200,6 +227,10 @@
     osc.stop(t + 0.3);
   }
 
+  function setDiceColor(color) {
+    diceCube.style.setProperty('--pip', 'var(--' + color + ')');
+  }
+
   let currentX = -18, currentY = 24;
   function spinTo(axisTarget, current, minSpins, maxSpins) {
     const base = ((axisTarget - current) % 360 + 360) % 360;
@@ -243,7 +274,21 @@
     red:    { left: 24, top: 50, axis: 'y' },
   };
 
+  function turnedWedge(color) {
+    let { left, top, axis } = WEDGE[color];
+    for (let i = 0; i < boardTurns; i++) {
+      [left, top] = [100 - top, left];
+      axis = axis === 'x' ? 'y' : 'x';
+    }
+    return { left, top, axis };
+  }
+
   function coordFor(color, pos) {
+    const cell = serverCellFor(color, pos);
+    return cell && turnCell(cell[0], cell[1], 1);
+  }
+
+  function serverCellFor(color, pos) {
     if (pos >= 0 && pos <= 50) {
       const idx = (COLORS[color].entryIndex + pos) % RING.length;
       return RING[idx];
@@ -318,7 +363,7 @@
         el.classList.remove('token-on-board');
         el.classList.add('token-finished');
         if (el.parentElement !== centerEl) centerEl.appendChild(el);
-        const wedge = WEDGE[p.color];
+        const wedge = turnedWedge(p.color);
         const group = finishedByColor[p.color];
         const gi = group.indexOf(i);
         const spread = group.length > 1 ? (gi - (group.length - 1) / 2) * 16 : 0;
@@ -375,6 +420,8 @@
     const canRollNow = myTurn && snapshot.started && !snapshot.awaitingMove && !snapshot.gameOver
       && !snapshot.turnPassPending;
     diceFace.classList.toggle('disabled', !canRollNow);
+    const turnPlayer = snapshot.players[snapshot.currentPlayerIdx];
+    if (turnPlayer) setDiceColor(turnPlayer.color);
 
     if (snapshot.gameOver) {
       ludoClearSeat('ludoSeat');
@@ -626,6 +673,7 @@
     // Who rolled? me -> the dice button; anyone else -> their yard on the board.
     let rollerEl = null;
     const p = snapshot && snapshot.players && snapshot.players[snapshot.currentPlayerIdx];
+    if (p) setDiceColor(p.color); // before flyDice clones the cube
     if (p && p.sessionId !== room.sessionId && yardEls[p.color]) rollerEl = yardEls[p.color];
     diceFace.classList.add('flying');
     flyDice(prevX, prevY, rollerEl);
@@ -910,6 +958,7 @@
 
   function handleStateChange(snapshot) {
     myPlayerIdx = snapshot.players.findIndex(p => p.sessionId === room.sessionId);
+    if (myPlayerIdx !== -1) orientBoard(snapshot.players[myPlayerIdx].color);
     // Full-board block only for "still filling the table" (pre-game) or "my
     // own connection is the problem" — once the game has started, another
     // player leaving/dropping does NOT block the board for everyone else
